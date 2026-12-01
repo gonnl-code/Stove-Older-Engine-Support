@@ -13,14 +13,16 @@ pub fn load(
         ..default()
     };
     let mut fullscreen = false;
+
     ctx.ctx_mut().memory_mut(|storage| {
         if let Some(config) = config()
             .map(|config| config.join("config.ron"))
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|str| ron::from_str::<egui::util::IdTypeMap>(&str).ok())
         {
-            storage.data = config
+            storage.data = config;
         }
+
         let data = &mut storage.data;
         fn retrieve<T: egui::util::id_type_map::SerializableAny>(
             val: &mut T,
@@ -28,10 +30,14 @@ pub fn load(
             data: &mut egui::util::IdTypeMap,
         ) {
             if let Some(inner) = data.get_persisted(egui::Id::new(key)) {
-                *val = inner
+                *val = inner;
             }
         }
+
         retrieve(&mut appdata.version, "version", data);
+        if appdata.version >= VERSIONS.len() {
+            appdata.version = 0;
+        }
         retrieve(&mut appdata.paks, "paks", data);
         retrieve(&mut appdata.pak, "pak", data);
         retrieve(&mut appdata.cache, "cache", data);
@@ -42,23 +48,31 @@ pub fn load(
         retrieve(&mut appdata.rate, "rate", data);
         retrieve(&mut fullscreen, "fullscreen", data);
     });
+
     fps.limiter = match appdata.cap {
         true => bevy_framepace::Limiter::from_framerate(appdata.rate),
         false => bevy_framepace::Limiter::Off,
     };
+
     if fullscreen {
         let mut window = windows.single_mut();
-        window.mode = bevy::window::WindowMode::BorderlessFullscreen
+        window.mode = bevy::window::WindowMode::BorderlessFullscreen;
     }
+
     wire.global = appdata.wireframe;
     commands.insert_resource(appdata);
     commands.trigger(triggers::LoadPaks);
 }
 
-pub fn write(mut ctx: bevy_egui::EguiContexts, appdata: Res<AppData>, windows: Query<&Window>) {
+pub fn write(
+    mut ctx: bevy_egui::EguiContexts,
+    appdata: Res<AppData>,
+    windows: Query<&Window>,
+) {
     if !appdata.is_changed() {
         return;
     }
+
     use egui::Id;
     ctx.ctx_mut().memory_mut(|storage| {
         let storage = &mut storage.data;
@@ -78,11 +92,12 @@ pub fn write(mut ctx: bevy_egui::EguiContexts, appdata: Res<AppData>, windows: Q
                 .map(|window| window.mode != bevy::window::WindowMode::Windowed)
                 .unwrap_or_default(),
         );
+
         if let Some(config) = config() {
             let _ = std::fs::create_dir_all(&config);
             if let Ok(data) = ron::to_string(&storage) {
                 let _ = std::fs::write(config.join("config.ron"), data);
             }
         }
-    })
+    });
 }
