@@ -13,7 +13,7 @@ use unreal_asset::{
 fn parse_mesh() -> Result<(), unreal_asset::error::Error> {
     let parse = |asset, bulk, name: &str, version| {
         use obj_exporter::*;
-        let (verts, indices, ..) = get_mesh_info(unreal_asset::Asset::new(
+        let (verts, indices, ..) = get_mesh_info::<io::Cursor<&[u8]>>(unreal_asset::Asset::new(
             io::Cursor::new(asset),
             Some(io::Cursor::new(bulk)),
             version,
@@ -55,6 +55,7 @@ fn parse_mesh() -> Result<(), unreal_asset::error::Error> {
         )?;
         Ok::<_, unreal_asset::error::Error>(())
     };
+
     parse(
         include_bytes!("tests/A02_Outside_Castle.uasset").as_slice(),
         include_bytes!("tests/A02_Outside_Castle.uexp").as_slice(),
@@ -73,13 +74,15 @@ fn parse_mesh() -> Result<(), unreal_asset::error::Error> {
         "SM_Cybercity_Hook_End",
         EngineVersion::VER_UE4_27,
     )?;
+
     Ok(())
 }
 
 // reference implementations:
-// umodel: https://github.com/gildor2/UEViewer/blob/master/Unreal/UnrealMesh/UnMesh4.cpp#L2633
-// cue4parse: https://github.com/FabianFG/CUE4Parse/blob/master/CUE4Parse/UE4/Assets/Exports/StaticMesh/UStaticMesh.cs#L13
-// CAS UAssetAPI: https://github.com/LongerWarrior/UEAssetToolkitGenerator/blob/master/UAssetApi/ExportTypes/StaticMeshExport.cs#L6
+// umodel: github.com
+// cue4parse: github.com
+// CAS UAssetAPI: github.com
+
 /// parses the extra data of the static mesh export to get render data
 pub fn get_mesh_info<C: io::Read + io::Seek>(
     asset: unreal_asset::Asset<C>,
@@ -102,6 +105,7 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
             "failed to find mesh export",
         ));
     };
+
     // get the normal export
     let Some(mesh) = mesh.get_normal_export() else {
         return Err(io::Error::new(
@@ -109,6 +113,7 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
             "failed to cast mesh data",
         ));
     };
+
     let mats = mesh
         .properties
         .iter()
@@ -130,41 +135,61 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
                 .map(|imp| imp.object_name.get_owned_content())
                 .collect()
         })
+        .or_else(|| {
+            // UE 4.8 - 4.13 uses "Materials" (ArrayProperty of ObjectProperty)
+            mesh.properties
+                .iter()
+                .find(|prop| prop.get_name() == "Materials")
+                .and_then(|prop| cast!(Property, ArrayProperty, prop))
+                .map(|arr| {
+                    arr.value
+                        .iter()
+                        .filter_map(|prop| cast!(Property, ObjectProperty, prop))
+                        .filter_map(|obj| asset.get_import(obj.value))
+                        .filter_map(|imp| asset.get_import(imp.outer_index))
+                        .map(|imp| imp.object_name.get_owned_content())
+                        .collect()
+                })
+        })
         .unwrap_or_default();
+
     let engine = asset.get_engine_version();
     let object = asset.get_object_version();
     let mut data = io::Cursor::new(mesh.extras.as_slice());
+
     // if this isn't read it breaks
-    data.read_i32::<LE>()?;
+    data.read_i32::<_>()?;
     if !StripDataFlags::read(&mut data)?.editor_data_stripped()
         // data isn't cooked
-        || data.read_u32::<LE>()? == 0
+        || data.read_u32::<_>()? == 0
     {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "mesh is raw"));
     }
+
     // bodysetup reference
-    data.read_u32::<LE>()?;
+    data.read_u32::<_>()?;
     // nav collision reference
     if object >= ObjectVersion::VER_UE4_STATIC_MESH_STORE_NAV_COLLISION {
-        data.read_u32::<LE>()?;
+        data.read_u32::<_>()?;
     }
     // lighting guid
     for _ in 0..16 {
-        data.read_u8()?;
+        data.read_u8::<_>()?;
     }
     // array of socket references
-    for _ in 0..data.read_u32::<LE>()? {
-        data.read_u32::<LE>()?;
+    for _ in 0..data.read_u32::<_>()? {
+        data.read_u32::<_>()?;
     }
     // KeepMobileMinLODSettingOnDesktop is not here by default
     /*
     if engine >= EngineVersion::VER_UE4_27 {
-        data.read_i32::<LE>()?;
+        data.read_i32::<_>()?;
     }
     */
+
     // array of lod resources
     // discard len because we'll just read the first LOD
-    data.read_u32::<LE>()?;
+    data.read_u32::<_>()?;
     let flags = StripDataFlags::read(&mut data)?;
     if flags.data_stripped_for_server() {
         return Err(io::Error::new(
@@ -172,45 +197,47 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
             "mesh data is stripped for server",
         ));
     }
-    let mut mat_data = Vec::with_capacity(data.read_u32::<LE>()? as usize);
+
+    let mut mat_data = Vec::with_capacity(data.read_u32::<_>()? as usize);
     // array of sections
     for _ in 0..mat_data.capacity() {
         mat_data.push((
             // mat index
-            data.read_u32::<LE>()?,
+            data.read_u32::<_>()?,
             // first index
-            data.read_u32::<LE>()?,
+            data.read_u32::<_>()?,
         ));
         // tri count
-        data.read_u32::<LE>()?;
+        data.read_u32::<_>()?;
         // min vertex index
-        data.read_u32::<LE>()?;
+        data.read_u32::<_>()?;
         // max vertex index
-        data.read_u32::<LE>()?;
+        data.read_u32::<_>()?;
         // collides
-        data.read_u32::<LE>()?;
+        data.read_u32::<_>()?;
         // casts shadow
-        data.read_u32::<LE>()?;
+        data.read_u32::<_>()?;
         // force opaque
         if engine >= EngineVersion::VER_UE4_25 {
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
         }
         // visible in ray tracing
         if engine >= EngineVersion::VER_UE4_26 {
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
         }
         // affect distance field lighting
         if engine >= EngineVersion::VER_UE5_1 {
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
         }
     }
+
     // max deviation
-    data.read_f32::<LE>()?;
+    data.read_f32::<_>()?;
     match engine >= EngineVersion::VER_UE4_23 {
         // lod isn't cooked out
-        true if data.read_u32::<LE>()? == 0 => {
+        true if data.read_u32::<_>()? == 0 => {
             // data is not inlined
-            if data.read_u32::<LE>()? == 0 {
+            if data.read_u32::<_>()? == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "mesh uses bulk data",
@@ -229,17 +256,17 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
 
     // position buffer
     // stride
-    data.read_u32::<LE>()?;
+    data.read_u32::<_>()?;
     // vertex count
-    data.read_u32::<LE>()?;
+    data.read_u32::<_>()?;
     // size
-    data.read_u32::<LE>()?;
-    let mut positions = Vec::with_capacity(data.read_u32::<LE>()? as usize);
+    data.read_u32::<_>()?;
+    let mut positions = Vec::with_capacity(data.read_u32::<_>()? as usize);
     for _ in 0..positions.capacity() {
         let (x, y, z) = (
-            data.read_f32::<LE>()?,
-            data.read_f32::<LE>()?,
-            data.read_f32::<LE>()?,
+            data.read_f32::<_>()?,
+            data.read_f32::<_>()?,
+            data.read_f32::<_>()?,
         );
         positions.push(bevy::math::vec3(x, z, y) * 0.01);
     }
@@ -256,15 +283,17 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
             "vertex buffer is stripped",
         ));
     }
-    let num_tex_coords = data.read_u32::<LE>()?;
+
+    let num_tex_coords = data.read_u32::<_>()?;
     // stride
     if engine < EngineVersion::VER_UE4_19 {
-        data.read_u32::<LE>()?;
+        data.read_u32::<_>()?;
     }
     // num verts
-    let num_verts = data.read_u32::<LE>()?;
-    let precise_uvs = data.read_u32::<LE>()? == 1;
-    let precise_tangents = engine >= EngineVersion::VER_UE4_12 && data.read_u32::<LE>()? == 1;
+    let num_verts = data.read_u32::<_>()?;
+    let precise_uvs = data.read_u32::<_>()? == 1;
+    let precise_tangents = engine >= EngineVersion::VER_UE4_12 && data.read_u32::<_>()? == 1;
+
     fn read_tangents(
         data: &mut io::Cursor<&[u8]>,
         precise_tangents: bool,
@@ -273,18 +302,19 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
             true => {
                 for _ in 0..2 {
                     for _ in 0..4 {
-                        data.read_u16::<LE>()?;
+                        data.read_u16::<_>()?;
                     }
                 }
             }
             false => {
                 for _ in 0..2 {
-                    data.read_u32::<LE>()?;
+                    data.read_u32::<_>()?;
                 }
             }
         }
         Ok(())
     }
+
     fn half_to_single(half: u16) -> f32 {
         use std::mem::transmute;
         const SHIFTED: u32 = 0x7C00 << 13;
@@ -303,6 +333,7 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
         single |= (half as u32 & 0x8000) << 16;
         f32::from_bits(single)
     }
+
     fn read_tex_coords(
         data: &mut io::Cursor<&[u8]>,
         num_tex_coords: u32,
@@ -312,10 +343,10 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
         for _ in 0..num_tex_coords {
             uvs.push(
                 match precise_uvs {
-                    true => (data.read_f32::<LE>()?, data.read_f32::<LE>()?),
+                    true => (data.read_f32::<_>()?, data.read_f32::<_>()?),
                     false => (
-                        half_to_single(data.read_u16::<LE>()?),
-                        half_to_single(data.read_u16::<LE>()?),
+                        half_to_single(data.read_u16::<_>()?),
+                        half_to_single(data.read_u16::<_>()?),
                     ),
                 }
                 .into(),
@@ -328,17 +359,17 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
     match engine >= EngineVersion::VER_UE4_20 {
         true => {
             // item size
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
             // item count
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
             // packed normals
             for _ in 0..num_verts {
                 read_tangents(&mut data, precise_tangents)?;
             }
             // item size
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
             // item count
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
             // mesh uv
             for _ in 0..num_verts {
                 uvs.push(read_tex_coords(&mut data, num_tex_coords, precise_uvs)?);
@@ -346,9 +377,9 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
         }
         false => {
             // size
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
             // length
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
             for _ in 0..num_verts {
                 read_tangents(&mut data, precise_tangents)?;
                 uvs.push(read_tex_coords(&mut data, num_tex_coords, precise_uvs)?);
@@ -368,35 +399,36 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
             "colour data is stripped",
         ));
     }
+
     // stride
-    data.read_u32::<LE>()?;
+    data.read_u32::<_>()?;
     // when num verts is 0 array isn't serialised
-    if data.read_u32::<LE>()? > 0 {
+    if data.read_u32::<_>()? > 0 {
         // size
-        data.read_u32::<LE>()?;
+        data.read_u32::<_>()?;
         // vertex colours
-        for _ in 0..data.read_u32::<LE>()? {
-            data.read_i32::<LE>()?;
+        for _ in 0..data.read_u32::<_>()? {
+            data.read_i32::<_>()?;
         }
     }
 
     let indices = match object >= ObjectVersion::VER_UE4_SUPPORT_32BIT_STATIC_MESH_INDICES {
         true => {
-            let x32 = data.read_u32::<LE>()? == 1;
+            let x32 = data.read_u32::<_>()? == 1;
             // size
-            data.read_u32::<LE>()?;
+            data.read_u32::<_>()?;
             match x32 {
                 true => {
-                    let mut indices = Vec::with_capacity(data.read_u32::<LE>()? as usize / 4);
+                    let mut indices = Vec::with_capacity(data.read_u32::<_>()? as usize / 4);
                     for _ in 0..indices.capacity() {
-                        indices.push(data.read_u32::<LE>()?);
+                        indices.push(data.read_u32::<_>()?);
                     }
                     indices
                 }
                 false => {
-                    let mut indices = Vec::with_capacity(data.read_u32::<LE>()? as usize / 2);
+                    let mut indices = Vec::with_capacity(data.read_u32::<_>()? as usize / 2);
                     for _ in 0..indices.capacity() {
-                        indices.push(data.read_u16::<LE>()? as u32);
+                        indices.push(data.read_u16::<_>()? as u32);
                     }
                     indices
                 }
@@ -404,13 +436,14 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
         }
         false => {
             // size
-            data.read_u32::<LE>()?;
-            let mut indices = Vec::with_capacity(data.read_u32::<LE>()? as usize);
+            data.read_u32::<_>()?;
+            let mut indices = Vec::with_capacity(data.read_u32::<_>()? as usize);
             for _ in 0..indices.capacity() {
-                indices.push(data.read_u16::<LE>()? as u32);
+                indices.push(data.read_u16::<_>()? as u32);
             }
             indices
         }
     };
+
     Ok((positions, indices, uvs, mats, mat_data))
 }
