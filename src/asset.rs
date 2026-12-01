@@ -21,6 +21,25 @@ pub fn save<C: std::io::Read + std::io::Seek>(
     asset.write_data(&mut File::create(&path)?, None)
 }
 
+#[test]
+fn path_with_mount() {
+    let game = "Lava";
+    let path = "/Theme04_Wasteland/Mesh/SM_TH04_Asphalt_Piece_D";
+    let mount = "../../../Lava/Plugins/Objects/Theme_Sets/Theme04_Wasteland/Content/Mesh/";
+    let file = "SM_TH04_Asphalt_Piece_D.uasset";
+    let path = match path.split('/').nth(1) {
+        Some("Game") => path.replace("/Game", &format!("{}/Content", game)),
+        Some("Engine") => path.replace("/Engine/", "Engine/Content/"),
+        Some(plugin) => path.replace(&format!("/{plugin}/"), &format!("{plugin}/Content/")),
+        _ => path.into(),
+    };
+    assert_eq!(
+        path,
+        "Theme04_Wasteland/Content/Mesh/SM_TH04_Asphalt_Piece_D"
+    );
+    assert!((mount.to_owned() + file).ends_with(&(path + ".uasset")));
+}
+
 pub fn get<T>(
     content: &super::Content,
     cache: Option<&std::path::Path>,
@@ -96,6 +115,7 @@ fn read<T>(
                 None,
             )
         }
+        // if the cache cannot be created fall back to storing in memory
         _ => func(
             unreal_asset::Asset::new(
                 super::Wrapper::Bytes(std::io::Cursor::new(pak.get(&mesh, pak_file).map_err(
