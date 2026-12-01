@@ -1,330 +1,137 @@
-use super::Asset;
-use unreal_asset::{
-    cast,
-    error::Error,
-    exports::{Export, ExportBaseTrait, ExportNormalTrait},
-    properties::{Property, PropertyDataTrait},
-    reader::archive_trait::ArchiveTrait,
-    types::{fname::FName, PackageIndex, PackageIndexTrait},
-};
+use std::{fs::File, io::BufReader, path::Path};
 
-mod delete;
-mod duplicate;
-mod transform;
-mod transplant;
-mod ui;
+use unreal_asset::{engine_version::EngineVersion, error::Error, Asset};
 
-pub const LOCATION: &str = "RelativeLocation";
-pub const ROTATION: &str = "RelativeRotation";
-pub const SCALE: &str = "RelativeScale3D";
-
-#[derive(bevy::prelude::Bundle)]
-pub struct SelectedBundle {
-    selected: Selected,
-    outline: bevy_mod_outline::OutlineBundle,
+/// creates an asset from the specified path and version
+pub fn open(file: impl AsRef<Path>, version: EngineVersion) -> Result<super::Asset, Error> {
+    Asset::new(
+        super::Wrapper::File(BufReader::new(File::open(&file)?)),
+        None,
+        version,
+        None,
+    )
 }
 
-impl Default for SelectedBundle {
-    fn default() -> Self {
-        Self {
-            selected: Selected,
-            outline: bevy_mod_outline::OutlineBundle {
-                outline: bevy_mod_outline::OutlineVolume {
-                    visible: true,
-                    colour: bevy::prelude::Color::srgb(1.0, 1.0, 0.5),
-                    width: 15.0,
-                },
-                ..Default::default()
-            },
-        }
-    }
+/// saves an asset's data to the specified path
+pub fn save<C: std::io::Read + std::io::Seek>(
+    asset: &mut Asset<C>,
+    path: impl AsRef<Path>,
+) -> Result<(), Error> {
+    asset.rebuild_name_map();
+    asset.write_data(&mut File::create(&path)?, None)
 }
 
-#[derive(bevy::prelude::Component)]
-pub struct Selected;
-
-#[derive(bevy::prelude::Component)]
-pub struct Matched;
-
-#[derive(bevy::prelude::Component)]
-pub struct Actor {
-    pub export: usize,
-    transform: usize,
-    pub name: String,
-    pub display: String,
-    pub class: String,
-}
-
-impl Actor {
-    fn index(&self) -> PackageIndex {
-        PackageIndex::new(self.export as i32 + 1)
-    }
-
-    pub fn new(asset: &Asset, package: PackageIndex) -> Result<(Option<String>, Self), Error> {
-        if package.index == 0 {
-            return Err(Error::invalid_package_index(
-                "actor was null reference".to_string(),
-            ));
-        }
-        let export = package.index as usize - 1;
-        let Some(ex) = asset.get_export(package) else {
-            return Err(Error::invalid_package_index(format!(
-                "failed to find actor at index {}",
-                package.index
-            )));
-        };
-        let Some(norm) = ex.get_normal_export() else {
-            return Err(Error::no_data(format!(
-                "actor at index {} failed to parse",
-                package.index
-            )));
-        };
-        let name = match asset.get_engine_version()
-            >= unreal_asset::engine_version::EngineVersion::VER_UE5_1
-        {
-            true => match norm.extras[8..12]
-                .try_into()
-                .ok()
-                .map(|i| i32::from_le_bytes(i) as usize)
-                .and_then(|len| String::from_utf8(norm.extras[12..12 + len].to_vec()).ok())
-            {
-                Some(name) if !name.chars().all(char::is_whitespace) => name,
-                _ => norm.base_export.object_name.get_owned_content(),
-            },
-            false => norm.base_export.object_name.get_owned_content(),
-        };
-        let display = format!("{name} ({})", export + 1);
-        let class = asset
-            .get_import(norm.base_export.class_index)
-            .map(|import| import.object_name.get_owned_content())
-            .unwrap_or_default();
-        let path = norm
-            .properties
-            .iter()
-            .find_map(|comp| {
-                cast!(Property, ObjectProperty, comp)
-                    .filter(|_| comp.get_name() == "StaticMeshComponent")
-            })
-            .and_then(|i| asset.get_export(i.value))
-            .and_then(Export::get_normal_export)
-            .and_then(|mesh| {
-                mesh.properties.iter().find_map(|mesh| {
-                    cast!(Property, ObjectProperty, mesh)
-                        .filter(|_| mesh.get_name() == "StaticMesh")
-                })
-            })
-            .and_then(|i| asset.get_import(i.value))
-            .and_then(|i| asset.get_import(i.outer_index))
-            .map(|path| path.object_name.get_owned_content());
-        // normally these are further back so reversed should be a bit faster
-        for prop in norm.properties.iter().rev() {
-            match prop.get_name().get_owned_content().as_str() {
-                // of course this wouldn't be able to be detected if all transforms were left default
-                LOCATION | ROTATION | SCALE => {
-                    return Ok((
-                        path,
-                        Self {
-                            export,
-                            transform: export,
-                            name,
-                            display,
-                            class,
-                        },
-                    ))
-                }
-                "RootComponent" => {
-                    if let Property::ObjectProperty(obj) = prop {
-                        if obj.value.is_export() {
-                            return Ok((
-                                path,
-                                Self {
-                                    export,
-                                    transform: obj.value.index as usize - 1,
-                                    name,
-                                    display,
-                                    class,
-                                },
-                            ));
-                        }
-                    }
-                }
-                _ => continue,
-            }
-        }
-        norm.base_export.object_name.get_content(|name| {
-            Err(Error::no_data(format!(
-                "couldn't find transform component for {name}",
-            )))
-        })
-    }
-
-    /// gets all exports related to the given actor
-    fn get_actor_exports(&self, asset: &super::Asset, offset: usize) -> Vec<super::Export> {
-        let level = asset
-            .asset_data
-            .exports
-            .iter()
-            .find_map(|ex| unreal_asset::cast!(Export, LevelExport, ex))
-            .unwrap();
-        // get references to all the actor's children
-        let mut child_indexes: Vec<PackageIndex> = asset.asset_data.exports[self.export]
-            .get_base_export()
-            .create_before_serialization_dependencies
-            .iter()
-            .filter(|dep| dep.is_export())
-            // dw PackageIndex is just a wrapper around i32 which is cloned by default anyway
-            .cloned()
-            .collect();
-        let actors: Vec<_> = child_indexes
-            .iter()
-            .enumerate()
-            .rev()
-            .filter_map(|(i, child)| level.actors.contains(child).then_some(i))
-            .collect();
-        for i in actors {
-            child_indexes.remove(i);
-        }
-        // add the top-level actor reference
-        child_indexes.insert(0, self.index());
-
-        // get all the exports from those indexes
-        let mut children: Vec<_> = child_indexes
-            .iter()
-            .filter_map(|index| asset.get_export(*index))
-            // i'm pretty sure i have to clone here so i can modify then insert data
-            .cloned()
-            .collect();
-
-        let package_offset = (offset + 1) as i32;
-        // update export references to what they will be once added
-        for (i, child_index) in child_indexes.into_iter().enumerate() {
-            for child in children.iter_mut() {
-                on_export_refs(child, |index| {
-                    if index == &child_index {
-                        index.index = package_offset + i as i32;
-                    }
-                });
-            }
-        }
-        children
-    }
-}
-
-/// gets all actor exports within a map (all exports direct children of PersistentLevel)
-pub fn get_actors(asset: &Asset) -> Vec<PackageIndex> {
-    match asset
-        .asset_data
-        .exports
-        .iter()
-        .find_map(|ex| cast!(Export, LevelExport, ex))
-    {
-        Some(level) => level
-            .actors
-            .iter()
-            .filter(|index| index.is_export())
-            .copied()
-            .collect(),
-        None => Vec::new(),
-    }
-}
-
-/// creates and assigns a unique name
-fn give_unique_name(orig: &mut FName, asset: &mut Asset) {
-    // for the cases where the number is unnecessary
-    let mut name = orig.get_owned_content();
-    if asset.search_name_reference(&name).is_none() {
-        *orig = asset.add_fname(&name);
-        return;
-    }
-    let mut id: u16 = match name.rfind(|ch: char| ch.to_digit(10).is_none()) {
-        Some(index) if index != name.len() - 1 => {
-            name.drain(index + 1..).collect::<String>().parse().unwrap()
-        }
-        _ => 1,
+#[test]
+fn path_with_mount() {
+    let game = "Lava";
+    let path = "/Theme04_Wasteland/Mesh/SM_TH04_Asphalt_Piece_D";
+    let mount = "../../../Lava/Plugins/Objects/Theme_Sets/Theme04_Wasteland/Content/Mesh/";
+    let file = "SM_TH04_Asphalt_Piece_D.uasset";
+    let path = match path.split('/').nth(1) {
+        Some("Game") => path.replace("/Game", &format!("{}/Content", game)),
+        Some("Engine") => path.replace("/Engine/", "Engine/Content/"),
+        Some(plugin) => path.replace(&format!("/{plugin}/"), &format!("{plugin}/Content/")),
+        _ => path.into(),
     };
-    while asset
-        .search_name_reference(&format!("{}{}", &name, id))
-        .is_some()
-    {
-        id += 1;
-    }
-    *orig = asset.add_fname(&(name + &id.to_string()))
+    assert_eq!(
+        path,
+        "Theme04_Wasteland/Content/Mesh/SM_TH04_Asphalt_Piece_D"
+    );
+    assert!((mount.to_owned() + file).ends_with(&(path + ".uasset")));
 }
 
-/// on all possible export references
-fn on_export_refs(export: &mut super::Export, mut func: impl FnMut(&mut PackageIndex)) {
-    if let Some(norm) = export.get_normal_export_mut() {
-        for prop in norm.properties.iter_mut() {
-            on_prop_refs(prop, &mut func);
+pub fn get<T>(
+    content: &super::Content,
+    cache: Option<&std::path::Path>,
+    path: &str,
+    version: unreal_asset::engine_version::EngineVersion,
+    func: impl Fn(
+        unreal_asset::Asset<super::Wrapper>,
+        Option<super::Wrapper>,
+    ) -> Result<T, unreal_asset::error::Error>,
+) -> Option<T> {
+    let path = match path.split('/').nth(1) {
+        Some("Game") => path.replace("/Game", &format!("{}/Content", content.game)),
+        Some("Engine") => path.replace("/Engine/", "Engine/Content/"),
+        Some(plugin) => path.replace(&format!("/{plugin}/"), &format!("{plugin}/Content/")),
+        _ => path.into(),
+    };
+    let loose = content.folder.join(&path);
+    let mesh = loose.with_extension("uasset");
+    if mesh.exists() {
+        if let Ok(asset) = open(mesh, version).and_then(|asset| func(asset, None)) {
+            return Some(asset);
         }
     }
-    let export = export.get_base_export_mut();
-    export
-        .create_before_create_dependencies
-        .iter_mut()
-        .for_each(&mut func);
-    export
-        .create_before_serialization_dependencies
-        .iter_mut()
-        .for_each(&mut func);
-    export
-        .serialization_before_create_dependencies
-        .iter_mut()
-        .for_each(&mut func);
-    func(&mut export.outer_index);
-}
-
-fn on_props(prop: &mut Property, func: &mut impl FnMut(&mut Property)) {
-    match prop {
-        Property::ArrayProperty(arr) => {
-            for entry in arr.value.iter_mut() {
-                on_props(entry, func);
-            }
+    for (pak_file, pak) in content.paks.iter() {
+        if let Ok(asset) = read(pak, pak_file, cache, &path, version, &func) {
+            return Some(asset);
         }
-        Property::MapProperty(map) => {
-            for val in map.value.values_mut() {
-                on_props(val, func);
-            }
-        }
-        Property::SetProperty(set) => {
-            for entry in set.value.value.iter_mut() {
-                on_props(entry, func);
-            }
-            for entry in set.removed_items.value.iter_mut() {
-                on_props(entry, func);
-            }
-        }
-        Property::StructProperty(struc) => {
-            for entry in struc.value.iter_mut() {
-                on_props(entry, func);
-            }
-        }
-        prop => func(prop),
     }
+    None
 }
 
-/// on any possible references stashed away in properties
-fn on_prop_refs(prop: &mut Property, func: &mut impl FnMut(&mut PackageIndex)) {
-    on_props(prop, &mut |prop| match prop {
-        Property::ObjectProperty(obj) => {
-            func(&mut obj.value);
+fn read<T>(
+    pak: &repak::PakReader,
+    pak_file: &std::path::Path,
+    cache: Option<&std::path::Path>,
+    path: &str,
+    version: unreal_asset::engine_version::EngineVersion,
+    func: impl Fn(
+        unreal_asset::Asset<super::Wrapper>,
+        Option<super::Wrapper>,
+    ) -> Result<T, unreal_asset::error::Error>,
+) -> Result<T, unreal_asset::error::Error> {
+    let mut path: String = path.into();
+    let mesh = path.clone() + ".uasset";
+    let Some(file) = pak
+        .files()
+        .into_iter()
+        .find(|file| (pak.mount_point().to_string() + file).ends_with(&mesh))
+    else {
+        return Err(Error::NoData("asset not found in pak".into()));
+    };
+    path = file.trim_end_matches(".uasset").into();
+    let mesh = path.clone() + ".uasset";
+    let cached = |path: &str| cache.unwrap().join(path.trim_start_matches('/'));
+    let pak_file = &mut std::io::BufReader::new(std::fs::File::open(pak_file)?);
+    match cache {
+        Some(_)
+            if cached(&mesh).exists()
+                || (std::fs::create_dir_all(cached(&path).parent().unwrap()).is_ok()
+                    && pak
+                        .read_file(&mesh, pak_file, &mut std::fs::File::create(cached(&mesh))?)
+                        .is_ok()) =>
+        {
+            func(
+                unreal_asset::Asset::new(
+                    super::Wrapper::File(std::io::BufReader::new(std::fs::File::open(cached(
+                        &mesh,
+                    ))?)),
+                    None,
+                    version,
+                    None,
+                )?,
+                None,
+            )
         }
-        Property::DelegateProperty(del) => func(&mut del.value.object),
-        Property::MulticastDelegateProperty(del) => {
-            for delegate in del.value.iter_mut() {
-                func(&mut delegate.object)
-            }
-        }
-        Property::MulticastSparseDelegateProperty(del) => {
-            for delegate in del.value.iter_mut() {
-                func(&mut delegate.object)
-            }
-        }
-        Property::MulticastInlineDelegateProperty(del) => {
-            for delegate in del.value.iter_mut() {
-                func(&mut delegate.object)
-            }
-        }
-        _ => (),
-    })
+        // if the cache cannot be created fall back to storing in memory
+        _ => func(
+            unreal_asset::Asset::new(
+                super::Wrapper::Bytes(std::io::Cursor::new(pak.get(&mesh, pak_file).map_err(
+
+                    |e| {
+                        unreal_asset::error::Error::no_data(match e {
+                            repak::Error::Oodle => "oodle paks are unsupported atm".to_string(),
+                            e => format!("error reading pak: {e}"),
+                        })
+                    },
+                )?)),
+                None,
+                version,
+                None,
+            )?,
+            None,
+        ),
+    }
 }
