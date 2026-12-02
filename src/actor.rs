@@ -91,7 +91,7 @@ impl Actor {
             .properties
             .iter()
             .find_map(|comp| {
-                cast!(Property, ObjectProperty, comp).filter(|| {
+                cast!(Property, ObjectProperty, comp).filter(|_| {
                     let prop_name = comp.get_name();
                     prop_name == "StaticMeshComponent" || prop_name == "RootComponent"
                 })
@@ -101,7 +101,7 @@ impl Actor {
             .and_then(|mesh| {
                 mesh.properties.iter().find_map(|mesh| {
                     cast!(Property, ObjectProperty, mesh)
-                        .filter(|| mesh.get_name() == "StaticMesh")
+                        .filter(|_| mesh.get_name() == "StaticMesh")
                 })
             })
             .or_else(|| {

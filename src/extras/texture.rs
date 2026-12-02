@@ -45,7 +45,8 @@ fn parse_tex() -> Result<(), unreal_asset::error::Error> {
 }
 
 pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec<String> {
-    mat.imports
+    let mut paths: Vec<String> = mat
+        .imports
         .iter()
         .filter(|imp| imp.class_name == "Texture2D")
         .filter_map(|imp| mat.get_import(imp.outer_index))
@@ -63,41 +64,68 @@ pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec
             })
         })
         .map(|imp| imp.object_name.get_owned_content())
-        .collect()
+        .collect();
+
+    // Prioritize diffuse/albedo textures over normal/roughness/mask maps
+    paths.sort_by_key(|p| {
+        let lower = p.to_ascii_lowercase();
+        if lower.ends_with("_d")
+            || lower.contains("_diff")
+            || lower.contains("albedo")
+            || lower.contains("basecolor")
+            || lower.ends_with("_bc")
+            || lower.ends_with("_c")
+            || lower.contains("color")
+        {
+            0
+        } else if lower.ends_with("_n")
+            || lower.contains("normal")
+            || lower.ends_with("_m")
+            || lower.ends_with("_r")
+            || lower.ends_with("_s")
+            || lower.contains("mask")
+            || lower.contains("rough")
+        {
+            2
+        } else {
+            1
+        }
+    });
+    paths
 }
 
-// reference implementations:
-// umodel texture export: https://github.com/gildor2/UEViewer/blob/master/Unreal/UnrealMaterial/UnTexture4.cpp#L144
-// umodel png exporter: https://github.com/gildor2/UEViewer/blob/master/Unreal/Wrappers/TexturePNG.cpp#L192
-// CAS UAssetAPI texture export: https://github.com/LongerWarrior/UEAssetToolkitGenerator/blob/master/UAssetApi/ExportTypes/Texture2DExport.cs#L182
-// CAS UAssetAPI decoder: https://github.com/LongerWarrior/UEAssetToolkitGenerator/blob/master/CookedAssetSerializer/Textures/TextureDecoder.cs#L95
 /// parses the extra data of the texture export to get data
 pub fn get_tex_info<C: io::Read + io::Seek>(
-    asset: unreal_asset::Asset<C>,
+    mut asset: unreal_asset::Asset<C>,
     bulk: Option<C>,
 ) -> Result<(bool, u32, u32, Vec<u8>), io::Error> {
     use io::Read;
-    // get the static mesh
-    let Some(tex) = asset.asset_data.exports.iter().find(|ex| {
-        asset
-            .get_import(ex.get_base_export().class_index)
-            .map(|import| import.object_name == "Texture2D")
-            .unwrap_or(false)
-    }) else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "failed to find texture export",
-        ));
-    };
-    // get the normal export
-    let Some(tex) = tex.get_normal_export() else {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "failed to cast texture data",
-        ));
-    };
     let engine = asset.get_engine_version();
-    let mut data = io::Cursor::new(tex.extras.as_slice());
+    let object_version = asset.get_object_version();
+    let bulk_data_start_offset = asset.bulk_data_start_offset;
+
+    let extras = {
+        let Some(tex) = asset.asset_data.exports.iter().find(|ex| {
+            asset
+                .get_import(ex.get_base_export().class_index)
+                .map(|import| import.object_name == "Texture2D")
+                .unwrap_or(false)
+        }) else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "failed to find texture export",
+            ));
+        };
+        let Some(tex) = tex.get_normal_export() else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "failed to cast texture data",
+            ));
+        };
+        tex.extras.clone()
+    };
+
+    let mut data = io::Cursor::new(extras.as_slice());
     // if this isn't read it breaks
     data.read_i32::<LE>()?;
     // umodel impl only has one but the other may be in super::Serialize4
@@ -116,7 +144,6 @@ pub fn get_tex_info<C: io::Read + io::Seek>(
 
     // skip offset
     match engine >= EngineVersion::VER_UE4_20 {
-        // if >= UE5_0 then this is relative to position before reading
         true => data.read_u64::<LE>()?,
         false => data.read_u32::<LE>()? as u64,
     };
@@ -160,11 +187,24 @@ pub fn get_tex_info<C: io::Read + io::Seek>(
     if engine < EngineVersion::VER_UE5_0 && data.read_i32::<LE>()? == 0 {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "mip is raw"));
     }
-    let bulk = BulkData::new(&mut data, bulk, asset.bulk_data_start_offset)?;
+    let bulk = BulkData::new(
+        &mut data,
+        &mut asset.raw_reader,
+        bulk,
+        bulk_data_start_offset,
+        engine,
+    )?;
     // x
-    let x = data.read_i32::<LE>()? as usize;
+    let x = data.read_i32::<LE>()?;
     // y
-    let y = data.read_i32::<LE>()? as usize;
+    let y = data.read_i32::<LE>()?;
+    if x <= 0 || y <= 0 || bulk.data.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid texture dimensions: {x}x{y}"),
+        ));
+    }
+    let (x, y) = (x as usize, y as usize);
     // no need to read anything else
     let mut bgra = vec![0; x * y];
     macro_rules! run {
@@ -189,7 +229,6 @@ pub fn get_tex_info<C: io::Read + io::Seek>(
         "PF_B8G8R8A8" => Ok(bgra = bulk
             .data
             .chunks(4)
-            // would prefer array_chunks but that's a nightly feature
             .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()))
             .collect()),
         "PF_G8" => Ok(bgra = bulk

@@ -9,11 +9,11 @@ version = "0.13.2"
 edition = "2021"
 
 [dependencies]
-unreal_asset = { path = "../unrealmodding/unreal_asset" }
+unreal_asset = { git = "https://github.com/astrotechies/unrealmodding", rev = "84e60cc" }
 byteorder = "1.5"
 bitflags = "2.4"
 texture2ddecoder = "0.0"
-repak = { git = "https://github.com/trumank/repak", rev = "76c5ee8", features = ["oodle_explicit"] }
+repak = { git = "https://github.com/trumank/repak", rev = "76c5ee8" }
 aes = "0.8"
 hex = "0.4"
 bevy = { version = "0.14", default-features = false, features = [
@@ -26,7 +26,7 @@ bevy = { version = "0.14", default-features = false, features = [
     "bevy_render",
     "multi_threaded",
 ] }
-bevy_dylib = "0.14"
+# bevy_dylib = "0.14"
 winit = "0.30"
 bevy_mod_raycast = { version = "0.18", default-features = false }
 smooth-bevy-cameras = "0.12"

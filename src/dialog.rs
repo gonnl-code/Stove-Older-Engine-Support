@@ -205,6 +205,10 @@ fn open_asset(
         }
     }
     let keys = batch.keys().flatten().cloned().collect::<Vec<_>>();
+    let mut multi_meshes = std::collections::HashMap::<
+        String,
+        Vec<(Handle<Mesh>, Option<Handle<unlit::Unlit>>)>,
+    >::new();
     std::thread::scope(|s| {
         let threads: Vec<_> = keys
             .into_iter()
@@ -215,20 +219,42 @@ fn open_asset(
                     match asset::get(&content, cache.as_deref(), &path, version, |asset, _| {
                         Ok(extras::get_mesh_info(asset)?)
                     }) {
-                        Some((positions, indices, uvs, mats, _mat_data)) => Ok((
-                            path,
-                            Mesh::new(
-                                bevy::render::render_resource::PrimitiveTopology::TriangleList,
-                                default(),
-                            )
-                            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
-                            .with_inserted_attribute(
-                                Mesh::ATTRIBUTE_UV_0,
-                                uvs.into_iter().map(|uv| uv[0]).collect::<Vec<_>>(),
-                            )
-                            .with_inserted_indices(bevy::render::mesh::Indices::U32(indices)),
-                            mats,
-                        )),
+                        Some((positions, indices, uvs, mats, mat_data)) => {
+                            let uvs: Vec<_> = uvs.into_iter().map(|uv| uv[0]).collect();
+                            let mut sections: Vec<(usize, Mesh)> = Vec::new();
+                            if mat_data.is_empty() {
+                                let mesh = Mesh::new(
+                                    bevy::render::render_resource::PrimitiveTopology::TriangleList,
+                                    default(),
+                                )
+                                .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+                                .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+                                .with_inserted_indices(bevy::render::mesh::Indices::U32(indices));
+                                sections.push((0, mesh));
+                            } else {
+                                for &(mat_idx, first_idx, index_count) in &mat_data {
+                                    let start = first_idx as usize;
+                                    let end = (start + index_count as usize).min(indices.len());
+                                    if start >= end {
+                                        continue;
+                                    }
+                                    let mesh = Mesh::new(
+                                        bevy::render::render_resource::PrimitiveTopology::TriangleList,
+                                        default(),
+                                    )
+                                    .with_inserted_attribute(
+                                        Mesh::ATTRIBUTE_POSITION,
+                                        positions.clone(),
+                                    )
+                                    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone())
+                                    .with_inserted_indices(bevy::render::mesh::Indices::U32(
+                                        indices[start..end].to_vec(),
+                                    ));
+                                    sections.push((mat_idx as usize, mesh));
+                                }
+                            }
+                            Ok((path, sections, mats))
+                        }
                         None => Err(path),
                     }
                 })
@@ -236,76 +262,93 @@ fn open_asset(
             .collect();
         for thread in threads {
             match thread.join() {
-                Ok(Ok((path, mesh, mats))) => {
-                    // hard to multithread material loading since the material might not parse
-                    let mut tex = None;
-                    if appdata.textures {
-                        'outer: for mat in mats {
-                            if registry.mats.contains_key(&mat) {
-                                break;
-                            }
-                            let Some(paths) =
-                                asset::get(&content, cache.as_deref(), &mat, version, |mat, _| {
-                                    Ok(extras::get_tex_paths(mat))
-                                })
-                            else {
-                                continue;
-                            };
-                            for path in paths {
-                                if let Some((false, width, height, data)) = asset::get(
-                                    &content,
-                                    cache.as_deref(),
-                                    &path,
-                                    version,
-                                    |tex, bulk| Ok(extras::get_tex_info(tex, bulk)?),
-                                ) {
-                                    tex = Some((path, Image {
-                                        data,
-                                        texture_descriptor: bevy::render::render_resource::TextureDescriptor {
-                                            label: None,
-                                            size: bevy::render::render_resource::Extent3d {
-                                                width,
-                                                height,
-                                                depth_or_array_layers: 1,
-                                            },
-                                            mip_level_count: 1,
-                                            sample_count: 1,
-                                            dimension: bevy::render::render_resource::TextureDimension::D2,
-                                            format: bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
-                                            usage:
-                                                bevy::render::render_resource::TextureUsages::TEXTURE_BINDING,
-                                            view_formats: &[
-                                                bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
-                                            ],
-                                        },
-                                        sampler: bevy::render::texture::ImageSampler::Descriptor(
-                                            bevy::render::texture::ImageSamplerDescriptor {
-                                                address_mode_u: bevy::render::texture::ImageAddressMode::Repeat,
-                                                address_mode_v: bevy::render::texture::ImageAddressMode::Repeat,
-                                                address_mode_w: bevy::render::texture::ImageAddressMode::Repeat,
-                                                ..default()
-                                            },
-                                        ),
-                                        ..default()
-                                    }));
-                                    break 'outer;
-                                }
-                            }
-                        }
-                    }
-                    registry.meshes.insert(
-                        path.clone(),
-                        (meshes.add(mesh), tex.as_ref().map(|(path, _)| path.clone())),
-                    );
-                    if let Some((path, tex)) = tex {
-                        registry.mats.insert(
-                            path,
-                            materials.add(unlit::Unlit {
-                                texture: images.add(tex),
-                            }),
-                        );
-                    }
-                }
+             Ok(Ok((path, sections, mats))) => {
+                 let mut slot_tex_paths: Vec<Option<String>> = vec![None; mats.len()];
+                 if appdata.textures {
+                     for (slot_idx, mat) in mats.iter().enumerate() {
+                         if registry.mats.contains_key(mat) {
+                             slot_tex_paths[slot_idx] = Some(mat.clone());
+                             continue;
+                         }
+                         let Some(paths) =
+                             asset::get(&content, cache.as_deref(), mat, version, |mat, _| {
+                                 Ok(extras::get_tex_paths(mat))
+                             })
+                         else {
+                             continue;
+                         };
+                         for tex_path in paths {
+                             if let Some((false, width, height, data)) = asset::get(
+                                 &content,
+                                 cache.as_deref(),
+                                 &tex_path,
+                                 version,
+
+                                 |tex, bulk| Ok(extras::get_tex_info(tex, bulk)?),
+                             ) {
+                                 let image = Image {
+                                     data,
+                                     texture_descriptor: bevy::render::render_resource::TextureDescriptor {
+                                         label: None,
+                                         size: bevy::render::render_resource::Extent3d {
+                                             width,
+                                             height,
+                                             depth_or_array_layers: 1,
+                                         },
+                                         mip_level_count: 1,
+                                         sample_count: 1,
+                                         dimension: bevy::render::render_resource::TextureDimension::D2,
+                                         format: bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                                         usage:
+                                             bevy::render::render_resource::TextureUsages::TEXTURE_BINDING,
+                                         view_formats: &[
+                                             bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                                         ],
+                                     },
+                                     sampler: bevy::render::texture::ImageSampler::Descriptor(
+                                         bevy::render::texture::ImageSamplerDescriptor {
+                                             address_mode_u: bevy::render::texture::ImageAddressMode::Repeat,
+                                             address_mode_v: bevy::render::texture::ImageAddressMode::Repeat,
+                                             address_mode_w: bevy::render::texture::ImageAddressMode::Repeat,
+                                             ..default()
+                                         },
+                                     ),
+                                     ..default()
+                                 };
+                                 registry.mats.insert(
+                                     mat.clone(),
+                                     materials.add(unlit::Unlit {
+                                         texture: images.add(image),
+                                     }),
+                                 );
+                                 slot_tex_paths[slot_idx] = Some(mat.clone());
+                                 break;
+                             }
+                         }
+                     }
+                 }
+                 let mut built_sections = Vec::with_capacity(sections.len());
+                 for (mat_idx, submesh) in sections {
+                     let mat_handle = slot_tex_paths
+                         .get(mat_idx)
+                         .and_then(|opt| opt.as_ref())
+                         .and_then(|mat_key| registry.mats.get(mat_key))
+                         .cloned();
+                     built_sections.push((meshes.add(submesh), mat_handle));
+                 }
+                 if let Some((first_mesh, first_mat)) = built_sections.first() {
+                     registry.meshes.insert(
+                         path.clone(),
+                         (
+                             first_mesh.clone(),
+                             first_mat.as_ref().and_then(|_| {
+                                 slot_tex_paths.first().and_then(|o| o.clone())
+                             }),
+                         ),
+                     );
+                 }
+                 multi_meshes.insert(path, built_sections);
+             }
                 Ok(Err(path)) => {
                     notif.send(Notif {
                         message: format!("couldn't find the mesh at {path}"),
@@ -319,24 +362,46 @@ fn open_asset(
     });
     for (path, actors) in batch {
         match path {
-            Some(ref path) => {
-                let (mesh, material) = &registry.meshes[path];
-                for actor in actors {
-                    commands.spawn((
-                        MaterialMeshBundle {
-                            mesh: mesh.clone_weak(),
-                            material: material
-                                .as_ref()
-                                .map(|mat| registry.mats[mat].clone_weak())
-                                .unwrap_or(consts.grid.clone_weak()),
-                            transform: actor.transform(&asset),
-                            ..default()
-                        },
-                        bevy_mod_raycast::deferred::RaycastMesh::<()>::default(),
-                        actor,
-                    ));
-                }
-            }
+         Some(ref path) => {
+             let Some(sections) = multi_meshes.get(path) else {
+                 continue;
+             };
+             for actor in actors {
+                 let transform = actor.transform(&asset);
+                 if let Some(((first_mesh, first_mat), rest)) = sections.split_first() {
+                     let mut entity = commands.spawn((
+                         MaterialMeshBundle {
+                             mesh: first_mesh.clone_weak(),
+                             material: first_mat
+                                 .as_ref()
+                                 .map(|m| m.clone_weak())
+                                 .unwrap_or(consts.grid.clone_weak()),
+                             transform,
+                             ..default()
+                         },
+                         bevy_mod_raycast::deferred::RaycastMesh::<()>::default(),
+                         actor,
+                     ));
+                     if !rest.is_empty() {
+                         entity.with_children(|parent| {
+                             for (sub_mesh, sub_mat) in rest {
+                                 parent.spawn((
+                                     MaterialMeshBundle {
+                                         mesh: sub_mesh.clone_weak(),
+                                         material: sub_mat
+                                             .as_ref()
+                                             .map(|m| m.clone_weak())
+                                             .unwrap_or(consts.grid.clone_weak()),
+                                         ..default()
+                                     },
+                                     bevy_mod_raycast::deferred::RaycastMesh::<()>::default(),
+                                 ));
+                             }
+                         });
+                     }
+                 }
+             }
+         }
             None => {
                 for actor in actors {
                     commands
