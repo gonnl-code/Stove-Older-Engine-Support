@@ -93,6 +93,21 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
     Vec<String>,
     Vec<(u32, u32, u32)>,
 )> {
+    get_mesh_info_inner(asset).map_err(|e| {
+        println!("MESH PARSE ERR: {e}");
+        e
+    })
+}
+
+fn get_mesh_info_inner<C: io::Read + io::Seek>(
+    asset: unreal_asset::Asset<C>,
+) -> io::Result<(
+    Vec<bevy::math::Vec3>,
+    Vec<u32>,
+    Vec<Vec<bevy::math::Vec2>>,
+    Vec<String>,
+    Vec<(u32, u32, u32)>,
+)> {
     // get the static mesh
     let Some(mesh) = asset.asset_data.exports.iter().find(|ex| {
         asset

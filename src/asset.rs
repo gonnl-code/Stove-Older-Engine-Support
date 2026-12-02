@@ -83,13 +83,13 @@ fn read<T>(
     ) -> Result<T, unreal_asset::error::Error>,
 ) -> Result<T, unreal_asset::error::Error> {
     let mut path: String = path.into();
-    let mesh = path.clone() + ".uasset";
-    let Some(file) = pak
-        .files()
-        .into_iter()
-        .find(|file| (pak.mount_point().to_string() + file).ends_with(&mesh))
-    else {
-        return Err(Error::NoData("asset not found in pak".into()));
+    let mesh_lower = (path.clone() + ".uasset").to_ascii_lowercase();
+    let mount = pak.mount_point().to_string();
+    let Some(file) = pak.files().into_iter().find(|file| {
+        let full = format!("{mount}/{file}").to_ascii_lowercase();
+        full.ends_with(&mesh_lower) || file.to_ascii_lowercase().ends_with(&mesh_lower)
+    }) else {
+         return Err(Error::NoData("asset not found in pak".into()));
     };
     path = file.trim_end_matches(".uasset").into();
     let mesh = path.clone() + ".uasset";

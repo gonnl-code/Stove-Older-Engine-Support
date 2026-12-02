@@ -270,13 +270,40 @@ fn open_asset(
                              slot_tex_paths[slot_idx] = Some(mat.clone());
                              continue;
                          }
-                         let Some(paths) =
-                             asset::get(&content, cache.as_deref(), mat, version, |mat, _| {
-                                 Ok(extras::get_tex_paths(mat))
-                             })
-                         else {
-                             continue;
-                         };
+                      let mut paths = Vec::new();
+                      let mut to_visit = vec![mat.clone()];
+                      let mut visited = std::collections::HashSet::new();
+                      while let Some(cur_mat) = to_visit.pop() {
+                          if !visited.insert(cur_mat.clone()) {
+                              continue;
+                          }
+                          if let Some((texs, parents)) = asset::get(
+                              &content,
+                              cache.as_deref(),
+                              &cur_mat,
+                              version,
+
+                              |m, _| {
+                                  let texs = extras::get_tex_paths(m);
+                                  let mut parents = Vec::new();
+                                  for imp in &m.imports {
+                                      if imp.class_name == "Material"
+                                          || imp.class_name == "MaterialInstanceConstant"
+                                      {
+                                          if let Some(outer) = m.get_import(imp.outer_index) {
+                                              parents.push(
+                                                  outer.object_name.get_owned_content(),
+                                              );
+                                          }
+                                      }
+                                  }
+                                  Ok((texs, parents))
+                              },
+                          ) {
+                              paths.extend(texs);
+                              to_visit.extend(parents);
+                          }
+                      }
                          for tex_path in paths {
                              if let Some((false, width, height, data)) = asset::get(
                                  &content,

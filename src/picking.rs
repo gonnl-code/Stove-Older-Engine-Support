@@ -10,6 +10,7 @@ pub fn pick(
     camera: Query<&bevy_mod_raycast::deferred::RaycastSource<()>>,
     selected: Query<(Entity, &Transform), With<actor::Selected>>,
     parents: Query<&Parent>,
+    children_q: Query<&Children>,
     mut cubes: Query<&mut Handle<wire::Wire>>,
     mut ctx: bevy_egui::EguiContexts,
 ) {
@@ -47,44 +48,52 @@ pub fn pick(
                 }
                 _ => (),
             }
-        } else if mouse.just_pressed(MouseButton::Left) {
-            match parents.get(entity) {
-                Ok(parent) => {
-                    if let Ok(mut mat) = cubes.get_mut(parent.get()) {
-                        commands.entity(parent.get()).insert(actor::Selected);
-                        *mat = consts.selected.clone_weak();
-                    }
-                }
-                Err(_) => {
-                    commands
-                        .entity(entity)
-                        .insert(actor::SelectedBundle::default());
-                }
-            }
-        }
-    }
-    if mouse.just_pressed(MouseButton::Left)
-        && !keys.any_pressed([
-            KeyCode::ShiftLeft,
-            KeyCode::ShiftRight,
-            KeyCode::ControlLeft,
-            KeyCode::ControlRight,
-        ])
-        && matches!(drag.as_ref(), Drag::None)
-    {
-        for (entity, _) in selected.iter() {
-            match cubes.get_mut(entity) {
-                Ok(mut mat) => {
-                    commands.entity(entity).remove::<actor::Selected>();
-                    *mat = consts.unselected.clone_weak();
-                }
-                Err(_) => {
-                    commands.entity(entity).remove::<actor::SelectedBundle>();
-                }
-            }
-        }
-    }
-}
+     } else if mouse.just_pressed(MouseButton::Left) {
+         let target = parents.get(entity).map(|p| p.get()).unwrap_or(entity);
+         if let Ok(mut mat) = cubes.get_mut(target) {
+             commands.entity(target).insert(actor::Selected);
+             *mat = consts.selected.clone_weak();
+         } else {
+             commands
+                 .entity(target)
+                 .insert(actor::SelectedBundle::default());
+             if let Ok(kids) = children_q.get(target) {
+                 for &kid in kids {
+                     commands
+                         .entity(kid)
+                         .insert(actor::SelectedBundle::default());
+                 }
+             }
+         }
+     }
+ }
+ if mouse.just_pressed(MouseButton::Left)
+     && !keys.any_pressed([
+         KeyCode::ShiftLeft,
+         KeyCode::ShiftRight,
+         KeyCode::ControlLeft,
+         KeyCode::ControlRight,
+     ])
+     && matches!(drag.as_ref(), Drag::None)
+ {
+     for (entity, _) in selected.iter() {
+         match cubes.get_mut(entity) {
+             Ok(mut mat) => {
+                 commands.entity(entity).remove::<actor::Selected>();
+                 *mat = consts.unselected.clone_weak();
+             }
+             Err(_) => {
+                 commands.entity(entity).remove::<actor::SelectedBundle>();
+                 if let Ok(kids) = children_q.get(entity) {
+                     for &kid in kids {
+                         commands.entity(kid).remove::<actor::SelectedBundle>();
+                     }
+                 }
+             }
+         }
+     }
+ }
+ }
 
 pub fn drag(
     mut drag: ResMut<Drag>,
