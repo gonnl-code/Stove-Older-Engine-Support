@@ -83,11 +83,18 @@ fn read<T>(
     ) -> Result<T, unreal_asset::error::Error>,
 ) -> Result<T, unreal_asset::error::Error> {
     let mut path: String = path.into();
-    let mesh_lower = (path.clone() + ".uasset").to_ascii_lowercase();
+    let mesh_lower = (path.clone() + ".uasset").to_ascii_lowercase().replace("//", "/");
+    let content_suffix = mesh_lower
+        .find("/content/")
+        .map(|i| mesh_lower[i..].to_string())
+        .unwrap_or_else(|| format!("/{mesh_lower}"));
     let mount = pak.mount_point().to_string();
     let Some(file) = pak.files().into_iter().find(|file| {
-        let full = format!("{mount}/{file}").to_ascii_lowercase();
-        full.ends_with(&mesh_lower) || file.to_ascii_lowercase().ends_with(&mesh_lower)
+        let full = format!("{mount}/{file}").to_ascii_lowercase().replace("//", "/");
+        full.ends_with(&mesh_lower)
+            || file.to_ascii_lowercase().ends_with(&mesh_lower)
+            || full.ends_with(&content_suffix)
+            || format!("/{file}").to_ascii_lowercase().ends_with(&content_suffix)
     }) else {
          return Err(Error::NoData("asset not found in pak".into()));
     };

@@ -44,27 +44,110 @@ fn parse_tex() -> Result<(), unreal_asset::error::Error> {
     Ok(())
 }
 
+pub fn get_mat_tint<C: io::Read + io::Seek>(
+    mat: &unreal_asset::Asset<C>,
+) -> Option<bevy::prelude::LinearRgba> {
+    use unreal_asset::{cast, properties::Property, properties::PropertyDataTrait};
+    for ex in &mat.asset_data.exports {
+        let Some(norm) = ex.get_normal_export() else { continue };
+        let Some(arr) = norm
+            .properties
+            .iter()
+            .find(|p| p.get_name() == "VectorParameterValues")
+            .and_then(|p| cast!(Property, ArrayProperty, p))
+        else {
+            continue;
+        };
+        let mut fallback = None;
+        for entry in &arr.value {
+            let Some(struc) = cast!(Property, StructProperty, entry) else { continue };
+            let param_name = struc
+                .value
+                .iter()
+                .find(|p| p.get_name() == "ParameterName")
+                .and_then(|p| cast!(Property, NameProperty, p))
+                .map(|n| n.value.get_owned_content().to_ascii_lowercase())
+                .unwrap_or_default();
+            let Some(col) = struc
+                .value
+                .iter()
+                .find(|p| p.get_name() == "ParameterValue")
+                .and_then(|p| cast!(Property, LinearColorProperty, p))
+            else {
+                continue;
+            };
+            let rgba = bevy::prelude::LinearRgba::new(
+                col.color.r.0.clamp(0.0, 1.0),
+                col.color.g.0.clamp(0.0, 1.0),
+                col.color.b.0.clamp(0.0, 1.0),
+                1.0,
+            );
+            if param_name.contains("base")
+                || param_name.contains("diff")
+                || param_name.contains("color")
+                || param_name.contains("tint")
+                || param_name.contains("albedo")
+            {
+                return Some(rgba);
+            }
+            if fallback.is_none() {
+                fallback = Some(rgba);
+            }
+        }
+        if fallback.is_some() {
+            return fallback;
+        }
+    }
+    None
+}
+
 pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec<String> {
-    let all: Vec<String> = mat
-        .imports
-        .iter()
-        .filter(|imp| imp.class_name == "Texture2D")
-        .filter_map(|imp| mat.get_import(imp.outer_index))
-        .filter(|imp| {
-            imp.object_name.get_content(|path| {
-                !matches!(
-                    path,
-                    "/Engine/EngineResources/Black"
-                        | "/Engine/EngineResources/Black_Low"
-                        | "/Engine/EngineResources/DefaultTexture"
-                        | "/Engine/EngineResources/DefaultTexture_Low"
-                        | "/Engine/EngineMaterials/DefaultWhiteGrid"
-                        | "/Engine/EngineMaterials/DefaultWhiteGrid_Low"
-                )
-            })
-        })
-        .map(|imp| imp.object_name.get_owned_content())
-        .collect();
+    use unreal_asset::{cast, properties::Property, properties::PropertyDataTrait, types::PackageIndexTrait};
+    let resolve_pkg = |idx: unreal_asset::types::PackageIndex| -> Option<String> {
+        let mut pkg = mat.get_import(idx)?;
+        while pkg.outer_index.is_import() {
+            pkg = mat.get_import(pkg.outer_index)?;
+        }
+        let name = pkg.object_name.get_owned_content();
+        (!name.starts_with("/Engine/")).then_some(name)
+    };
+
+    let mut all: Vec<String> = Vec::new();
+    for ex in &mat.asset_data.exports {
+        let Some(norm) = ex.get_normal_export() else { continue };
+        let Some(arr) = norm
+            .properties
+            .iter()
+            .find(|p| p.get_name() == "TextureParameterValues")
+            .and_then(|p| cast!(Property, ArrayProperty, p))
+        else {
+            continue;
+        };
+        for entry in &arr.value {
+            let Some(struc) = cast!(Property, StructProperty, entry) else { continue };
+            if let Some(obj) = struc
+                .value
+                .iter()
+                .find(|p| p.get_name() == "ParameterValue")
+                .and_then(|p| cast!(Property, ObjectProperty, p))
+            {
+                if let Some(pkg_path) = resolve_pkg(obj.value) {
+                    if !all.contains(&pkg_path) {
+                        all.push(pkg_path);
+                    }
+                }
+            }
+        }
+    }
+    for imp in &mat.imports {
+        if imp.class_name == "Texture2D" || imp.class_name == "Texture" {
+            if let Some(pkg_path) = resolve_pkg(imp.outer_index) {
+                if !all.contains(&pkg_path) {
+                    all.push(pkg_path);
+                }
+            }
+        }
+    }
 
     let is_non_diffuse = |p: &str| {
         let lower = p.to_ascii_lowercase();

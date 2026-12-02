@@ -15,6 +15,17 @@ pub struct Unlit {
     #[texture(0)]
     #[sampler(1)]
     pub texture: Handle<Image>,
+    #[uniform(2)]
+    pub tint: LinearRgba,
+}
+
+impl Default for Unlit {
+    fn default() -> Self {
+        Self {
+            texture: Handle::default(),
+            tint: LinearRgba::WHITE,
+        }
+    }
 }
 
 impl Material for Unlit {
