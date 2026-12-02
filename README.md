@@ -1,15 +1,20 @@
-# <img src="assets/pot.ico" width="50" /> `stove` - an editor for cooked unreal engine maps
+# <img src="assets/pot.ico" width="50" /> `Stove with Older Engine Support` - FORKED FROM STOVE
 
 **<h1 align="center">[get the latest alpha build!](https://github.com/bananaturtlesandwich/stove/releases)</h1>**
 
-<h1 align="center"><img width=900 src=https://github.com/user-attachments/assets/a480a151-c6c1-4d27-a78a-af0bdccdd754></h1>
+<h1 align="center"><img width=900 src=assets/showcase.png></h1>
 
-# features
-- visualise maps as they would be in-game
-- edit actor properties and transforms
-- duplicate and delete actors
-- transplant actors from other maps (including your own!)
+# Features
+- Visualise maps as they would be in-game
+- Edit actor properties and transforms
+- Duplicate and delete actors
 
+# Added features (in development)
+- More actor loading
+- Matinee editing
+- Lighting loading
+- Custom menu for easier actor adding
+  
 <details>
 <summary><h1>roadmap</h1></summary>
 
@@ -42,7 +47,7 @@
 </details>
 
 # credits
-
-- [atenfyr](https://github.com/atenfyr) for creating the extensive [UAssetAPI](https://github.com/atenfyr/UAssetAPI) which made this project possible ❤️
-- [localcc](https://github.com/localcc) for rewriting it as [unreal_asset](https://github.com/AstroTechies/unrealmodding/tree/main/unreal_asset), allowing me to program this in [rust <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Food/Crab.png" width="20" />](https://www.rust-lang.org/)
-- [LongerWarrior](https://github.com/LongerWarrior) for pointing out everything I was missing in the actor duplication code
+-[@bananaturtlesandswich](https://github.com) For the original Stove source code
+- [atenfyr](https://github.com/atenfyr) for creating the extensive [UAssetAPI](https://github.com/atenfyr/UAssetAPI) which made this possible to make
+- [localcc](https://github.com/localcc) for rewriting it as [unreal_asset](https://github.com/AstroTechies/unrealmodding/tree/main/unreal_asset), allowing program this in [rust <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Food/Crab.png" width="20" />](https://www.rust-lang.org/)
+- [LongerWarrior](https://github.com/LongerWarrior) for pointing out everything the original creator was missing in the actor duplication code
