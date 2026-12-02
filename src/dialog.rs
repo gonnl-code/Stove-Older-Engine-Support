@@ -198,6 +198,7 @@ fn open_asset(
             }
         };
         export_names[i.index as usize - 1] = actor.name.clone();
+
         match batch.get_mut(&path) {
             Some(vec) => vec.push(actor),
             None => {
@@ -280,7 +281,6 @@ fn open_asset(
                     };
                     let mut to_visit = if paths.is_empty() { vec![mat.clone()] } else { Vec::new() };
                     let mut visited = std::collections::HashSet::new();
-                    if path.contains("carpet") || path.contains("armchair") || path.contains("sofa") || path.contains("coat") || path.contains("wire") { if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("stove_debug.log") { use std::io::Write; let _ = writeln!(f, "CHECK mesh={} mat={}", path, mat); } }
                     let mut mat_tint: Option<LinearRgba> = None;
                     while let Some(cur_mat) = to_visit.pop() {
                         if !visited.insert(cur_mat.clone()) {
@@ -324,7 +324,6 @@ fn open_asset(
                         }
                     }
                         for tex_path in paths {
-                            if path.contains("carpet") || path.contains("armchair") || path.contains("sofa") || path.contains("coat") || path.contains("wire") { let res = asset::get(&content, cache.as_deref(), &tex_path, version, |tex, bulk| Ok(extras::get_tex_info(tex, bulk).map_err(|e| { if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("stove_debug.log") { use std::io::Write; let _ = writeln!(f, "TEX ERR {} -> {}", tex_path, e); } e })?)); if res.is_none() { if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("stove_debug.log") { use std::io::Write; let _ = writeln!(f, "TEX NOT FOUND {}", tex_path); } } }
                             if let Some((false, width, height, data)) = asset::get(
                                 &content,
                                 cache.as_deref(),
@@ -374,7 +373,6 @@ fn open_asset(
                             }
                         }
                         if slot_tex_paths[slot_idx].is_none() {
-                            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("stove_debug.log") { use std::io::Write; let _ = writeln!(f, "MAT FAIL mesh={} slot={} mat={}", path, slot_idx, mat); }
                             if let Some(tint) = mat_tint {
                                 let white_px = Image {
                                     data: vec![255, 255, 255, 255],
@@ -409,7 +407,6 @@ fn open_asset(
                         }
                     }
                 }
-                 if mats.is_empty() { if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("stove_debug.log") { use std::io::Write; let _ = writeln!(f, "NO MATS ON MESH: {}", path); } }
                  let mut built_sections = Vec::with_capacity(sections.len());
                  for (mat_idx, submesh) in sections {
                      let mat_handle = slot_tex_paths

@@ -108,7 +108,9 @@ pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec
         while pkg.outer_index.is_import() {
             pkg = mat.get_import(pkg.outer_index)?;
         }
-        let name = pkg.object_name.get_owned_content();
+        let base = pkg.object_name.get_owned_content();
+        let num = pkg.object_name.get_number();
+        let name = if num > 0 { format!("{}_{}", base, num - 1) } else { base };
         (!name.starts_with("/Engine/")).then_some(name)
     };
 

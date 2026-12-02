@@ -83,20 +83,40 @@ fn read<T>(
     ) -> Result<T, unreal_asset::error::Error>,
 ) -> Result<T, unreal_asset::error::Error> {
     let mut path: String = path.into();
-    let mesh_lower = (path.clone() + ".uasset").to_ascii_lowercase().replace("//", "/");
+    let mesh_lower = (path.clone() + ".uasset")
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+        .replace("//", "/");
     let content_suffix = mesh_lower
         .find("/content/")
         .map(|i| mesh_lower[i..].to_string())
         .unwrap_or_else(|| format!("/{mesh_lower}"));
-    let mount = pak.mount_point().to_string();
-    let Some(file) = pak.files().into_iter().find(|file| {
-        let full = format!("{mount}/{file}").to_ascii_lowercase().replace("//", "/");
-        full.ends_with(&mesh_lower)
-            || file.to_ascii_lowercase().ends_with(&mesh_lower)
-            || full.ends_with(&content_suffix)
-            || format!("/{file}").to_ascii_lowercase().ends_with(&content_suffix)
-    }) else {
-         return Err(Error::NoData("asset not found in pak".into()));
+    let mount = pak.mount_point().replace('\\', "/");
+    let files = pak.files();
+    let file_suffix = mesh_lower
+        .rsplit('/')
+        .next()
+        .map(|f| format!("/{f}"))
+        .unwrap_or_else(|| format!("/{mesh_lower}"));
+    let Some(file) = files
+        .iter()
+        .find(|file| {
+            let f_norm = file.replace('\\', "/").to_ascii_lowercase();
+            let full = format!("{mount}/{f_norm}").replace("//", "/");
+            full.ends_with(&mesh_lower)
+                || f_norm.ends_with(&mesh_lower)
+                || full.ends_with(&content_suffix)
+                || format!("/{f_norm}").ends_with(&content_suffix)
+        })
+        .or_else(|| {
+            files.iter().find(|file| {
+                let f_norm = format!("/{}", file.replace('\\', "/").to_ascii_lowercase());
+                f_norm.ends_with(&file_suffix)
+            })
+        })
+        .cloned()
+    else {
+        return Err(Error::NoData("asset not found in pak".into()));
     };
     path = file.trim_end_matches(".uasset").into();
     let mesh = path.clone() + ".uasset";
@@ -104,10 +124,16 @@ fn read<T>(
     let pak_file = &mut std::io::BufReader::new(std::fs::File::open(pak_file)?);
     match cache {
         Some(_)
-            if cached(&mesh).exists()
+            if cached(&mesh).metadata().map(|m| m.len() > 0).unwrap_or(false)
                 || (std::fs::create_dir_all(cached(&path).parent().unwrap()).is_ok()
-                    && pak
-                        .read_file(&mesh, pak_file, &mut std::fs::File::create(cached(&mesh))?)
+                    && std::fs::File::create(cached(&mesh))
+                        .and_then(|mut out| {
+                            pak.read_file(&mesh, pak_file, &mut out)
+                                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.to_string()))
+                        })
+                        .inspect_err(|_| {
+                            let _ = std::fs::remove_file(cached(&mesh));
+                        })
                         .is_ok()) =>
         {
             func(

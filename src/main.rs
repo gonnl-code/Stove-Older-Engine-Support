@@ -163,6 +163,17 @@ fn activity() -> discord_rich_presence::activity::Activity<'static> {
 }
 
 fn main() -> AppExit {
+    std::panic::set_hook(Box::new(|info| {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("stove_crash.log")
+        {
+            use std::io::Write;
+            let bt = std::backtrace::Backtrace::force_capture();
+            let _ = writeln!(f, "PANIC: {info}\nBACKTRACE:\n{bt}");
+        }
+    }));
     App::new()
         .add_plugins((
             DefaultPlugins

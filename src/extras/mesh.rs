@@ -93,10 +93,17 @@ pub fn get_mesh_info<C: io::Read + io::Seek>(
     Vec<String>,
     Vec<(u32, u32, u32)>,
 )> {
-    get_mesh_info_inner(asset).map_err(|e| {
-        println!("MESH PARSE ERR: {e}");
-        e
-    })
+    get_mesh_info_inner(asset)
+}
+
+fn safe_cap(n: u32, max: u32) -> io::Result<usize> {
+    if n > max {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "capacity overflow guard",
+        ));
+    }
+    Ok(n as usize)
 }
 
 fn get_mesh_info_inner<C: io::Read + io::Seek>(
@@ -129,6 +136,21 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
         ));
     };
 
+    let resolve_mat_pkg = |val: unreal_asset::types::PackageIndex| -> Option<String> {
+        use unreal_asset::types::PackageIndexTrait;
+        let mut imp = asset.get_import(val)?;
+        while imp.outer_index.is_import() {
+            imp = asset.get_import(imp.outer_index)?;
+        }
+        let base = imp.object_name.get_owned_content();
+        let num = imp.object_name.get_number();
+        Some(if num > 0 {
+            format!("{}_{}", base, num - 1)
+        } else {
+            base
+        })
+    };
+
     let mats = mesh
         .properties
         .iter()
@@ -145,9 +167,7 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
                         .find(|prop| prop.get_name() == "MaterialInterface")
                 })
                 .filter_map(|inter| cast!(Property, ObjectProperty, inter))
-                .filter_map(|obj| asset.get_import(obj.value))
-                .filter_map(|imp| asset.get_import(imp.outer_index))
-                .map(|imp| imp.object_name.get_owned_content())
+                .filter_map(|obj| resolve_mat_pkg(obj.value))
                 .collect()
         })
         .or_else(|| {
@@ -160,9 +180,7 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
                     arr.value
                         .iter()
                         .filter_map(|prop| cast!(Property, ObjectProperty, prop))
-                        .filter_map(|obj| asset.get_import(obj.value))
-                        .filter_map(|imp| asset.get_import(imp.outer_index))
-                        .map(|imp| imp.object_name.get_owned_content())
+                        .filter_map(|obj| resolve_mat_pkg(obj.value))
                         .collect()
                 })
         })
@@ -213,7 +231,7 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
         ));
     }
 
-    let mut mat_data = Vec::with_capacity(data.read_u32::<LE>()? as usize);
+    let mut mat_data = Vec::with_capacity(safe_cap(data.read_u32::<LE>()?, 10_000_000)?);
     // array of sections
     for _ in 0..mat_data.capacity() {
         mat_data.push((
@@ -276,7 +294,7 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
     data.read_u32::<LE>()?;
     // size
     data.read_u32::<LE>()?;
-    let mut positions = Vec::with_capacity(data.read_u32::<LE>()? as usize);
+    let mut positions = Vec::with_capacity(safe_cap(data.read_u32::<LE>()?, 10_000_000)?);
     for _ in 0..positions.capacity() {
         let (x, y, z) = (
             data.read_f32::<LE>()?,
@@ -354,7 +372,7 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
         num_tex_coords: u32,
         precise_uvs: bool,
     ) -> Result<Vec<bevy::math::Vec2>, io::Error> {
-        let mut uvs = Vec::with_capacity(num_tex_coords as usize);
+        let mut uvs = Vec::with_capacity(safe_cap(num_tex_coords, 64)?);
         for _ in 0..num_tex_coords {
             uvs.push(
                 match precise_uvs {
@@ -370,7 +388,7 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
         Ok(uvs)
     }
 
-    let mut uvs = Vec::with_capacity(num_verts as usize);
+    let mut uvs = Vec::with_capacity(safe_cap(num_verts, 10_000_000)?);
     match engine >= EngineVersion::VER_UE4_20 {
         true => {
             // item size
@@ -434,14 +452,14 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
             data.read_u32::<LE>()?;
             match x32 {
                 true => {
-                    let mut indices = Vec::with_capacity(data.read_u32::<LE>()? as usize / 4);
+                    let mut indices = Vec::with_capacity(safe_cap(data.read_u32::<LE>()? / 4, 10_000_000)?);
                     for _ in 0..indices.capacity() {
                         indices.push(data.read_u32::<LE>()?);
                     }
                     indices
                 }
                 false => {
-                    let mut indices = Vec::with_capacity(data.read_u32::<LE>()? as usize / 2);
+                    let mut indices = Vec::with_capacity(safe_cap(data.read_u32::<LE>()? / 2, 10_000_000)?);
                     for _ in 0..indices.capacity() {
                         indices.push(data.read_u16::<LE>()? as u32);
                     }
@@ -452,7 +470,7 @@ fn get_mesh_info_inner<C: io::Read + io::Seek>(
         false => {
             // size
             data.read_u32::<LE>()?;
-            let mut indices = Vec::with_capacity(data.read_u32::<LE>()? as usize);
+            let mut indices = Vec::with_capacity(safe_cap(data.read_u32::<LE>()?, 10_000_000)?);
             for _ in 0..indices.capacity() {
                 indices.push(data.read_u16::<LE>()? as u32);
             }

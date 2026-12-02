@@ -86,41 +86,61 @@ impl Actor {
             .map(|import| import.object_name.get_owned_content())
             .unwrap_or_default();
 
-        // Find StaticMesh from StaticMeshComponent, RootComponent, or child component exports
-        let path = norm
+        // Find StaticMesh: check StaticMeshComponent first, then RootComponent, then child components in reverse
+        let find_sm = |idx: PackageIndex| -> Option<PackageIndex> {
+            asset
+                .get_export(idx)
+                .and_then(Export::get_normal_export)
+                .and_then(|comp| {
+                    comp.properties.iter().rev().find_map(|prop| {
+                        cast!(Property, ObjectProperty, prop)
+                            .filter(|_| prop.get_name() == "StaticMesh")
+                    })
+                })
+                .map(|obj| obj.value)
+        };
+
+        let sm_ref = norm
             .properties
             .iter()
+            .rev()
             .find_map(|comp| {
-                cast!(Property, ObjectProperty, comp).filter(|_| {
-                    let prop_name = comp.get_name();
-                    prop_name == "StaticMeshComponent" || prop_name == "RootComponent"
-                })
+                cast!(Property, ObjectProperty, comp)
+                    .filter(|_| comp.get_name() == "StaticMeshComponent")
+                    .and_then(|obj| find_sm(obj.value))
             })
-            .and_then(|i| asset.get_export(i.value))
-            .and_then(Export::get_normal_export)
-            .and_then(|mesh| {
-                mesh.properties.iter().find_map(|mesh| {
-                    cast!(Property, ObjectProperty, mesh)
-                        .filter(|_| mesh.get_name() == "StaticMesh")
+            .or_else(|| {
+                norm.properties.iter().rev().find_map(|comp| {
+                    cast!(Property, ObjectProperty, comp)
+                        .filter(|_| comp.get_name() == "RootComponent")
+                        .and_then(|obj| find_sm(obj.value))
                 })
             })
             .or_else(|| {
-                asset.asset_data.exports.iter().find_map(|child| {
-                    if child.get_base_export().outer_index == package {
-                        child.get_normal_export().and_then(|comp| {
-                            comp.properties.iter().find_map(|prop| {
-                                cast!(Property, ObjectProperty, prop)
-                                    .filter(|_| prop.get_name() == "StaticMesh")
-                            })
-                        })
-                    } else {
-                        None
-                    }
-                })
-            })
-            .and_then(|i| asset.get_import(i.value))
-            .and_then(|i| asset.get_import(i.outer_index))
-            .map(|path| path.object_name.get_owned_content());
+                asset
+                    .asset_data
+                    .exports
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(idx, child)| {
+                        if child.get_base_export().outer_index == package {
+                            find_sm(PackageIndex::new(idx as i32 + 1))
+                        } else {
+                            None
+                        }
+                    })
+            });
+
+        let path = sm_ref.and_then(|val| {
+            let mut imp = asset.get_import(val)?;
+            while imp.outer_index.is_import() {
+                imp = asset.get_import(imp.outer_index)?;
+            }
+            let base = imp.object_name.get_owned_content();
+            let num = imp.object_name.get_number();
+            Some(if num > 0 { format!("{}_{}", base, num - 1) } else { base })
+        });
 
         // Resolve transform export; default to the actor export itself if omitted (e.g. at origin)
         let mut transform = export;

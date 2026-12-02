@@ -1,0 +1,22 @@
+[package]
+name = "unreal_asset"
+version = "0.1.5"
+authors = ["AstroTechies"]
+description = "Unreal asset parser"
+license = "MIT"
+repository = "https://github.com/astrotechies/unrealmodding"
+edition = "2021"
+
+[dependencies]
+unreal_asset_base = { git = "https://github.com/astrotechies/unrealmodding", rev = "84e60cc" }
+unreal_asset_exports = { path = "../unreal_asset_exports" }
+unreal_asset_properties = { git = "https://github.com/astrotechies/unrealmodding", rev = "84e60cc" }
+unreal_asset_kismet = { git = "https://github.com/astrotechies/unrealmodding", rev = "84e60cc" }
+unreal_asset_proc_macro = { git = "https://github.com/astrotechies/unrealmodding", rev = "84e60cc" }
+unreal_asset_registry = { git = "https://github.com/astrotechies/unrealmodding", rev = "84e60cc" }
+unreal_helpers = { git = "https://github.com/astrotechies/unrealmodding", rev = "84e60cc", features = ["guid"] }
+byteorder = "1.5"
+num_enum = "0.7"
+ordered-float = "3.7"
+bitflags = "2.4"
+log = "0.4"
