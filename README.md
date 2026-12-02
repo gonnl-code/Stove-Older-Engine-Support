@@ -8,6 +8,8 @@
 - Duplicate and delete actors
 
 # Added features (in development)
+- Support for older ue4 versions (still being adjusted and fixed) (4.0-4.13)
+
 - More actor loading
 - Matinee editing
 - Lighting loading
