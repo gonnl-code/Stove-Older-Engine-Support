@@ -1,8 +1,6 @@
 # <img src="assets/pot.ico" width="50" /> `Stove with Older Engine Support` - FORKED FROM STOVE
 
-**<h1 align="center">[get the latest alpha build!](https://github.com/bananaturtlesandwich/stove/releases)</h1>**
-
-<h1 align="center"><img width=900 src=></h1>
+<h1 align="center"><img width=900 src=assets/showcase.png></h1>
 
 # Features
 - Visualise maps as they would be in-game
@@ -47,7 +45,7 @@
 </details>
 
 # Credits
-- [bananaturtlesandswich](https://github.com) For the original Stove source code
+- [bananaturtlesandswich](https://github.com/bananaturtlesandwich) For the original Stove source code
 - [atenfyr](https://github.com/atenfyr) for creating the extensive [UAssetAPI](https://github.com/atenfyr/UAssetAPI) which made this possible
 - [localcc](https://github.com/localcc) for rewriting it as [unreal_asset](https://github.com/AstroTechies/unrealmodding/tree/main/unreal_asset), allowing to program this in rust
 - [LongerWarrior](https://github.com/LongerWarrior) for pointing out everything the original dev was missing in the actor duplication code
