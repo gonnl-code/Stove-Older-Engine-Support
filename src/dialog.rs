@@ -1,3 +1,4 @@
+use unreal_asset::types::PackageIndexTrait;
 use unreal_asset::exports::ExportBaseTrait;
 
 use super::*;
@@ -229,9 +230,10 @@ fn open_asset(
                                 )
                                 .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
                                 .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
-                                .with_inserted_indices(bevy::render::mesh::Indices::U32(indices));
+                                .with_inserted_indices(bevy::render::mesh::Indices::U32(indices))
+                                .with_computed_normals();
                                 sections.push((0, mesh));
-                            } else {
+                            }  else {
                                 for &(mat_idx, first_idx, index_count) in &mat_data {
                                     let start = first_idx as usize;
                                     let end = (start + index_count as usize).min(indices.len());
@@ -249,7 +251,8 @@ fn open_asset(
                                     .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs.clone())
                                     .with_inserted_indices(bevy::render::mesh::Indices::U32(
                                         indices[start..end].to_vec(),
-                                    ));
+                                    ))
+                                    .with_computed_normals();
                                     sections.push((mat_idx as usize, mesh));
                                 }
                             }
@@ -270,90 +273,139 @@ fn open_asset(
                              slot_tex_paths[slot_idx] = Some(mat.clone());
                              continue;
                          }
-                      let mut paths = Vec::new();
-                      let mut to_visit = vec![mat.clone()];
-                      let mut visited = std::collections::HashSet::new();
-                      while let Some(cur_mat) = to_visit.pop() {
-                          if !visited.insert(cur_mat.clone()) {
-                              continue;
-                          }
-                          if let Some((texs, parents)) = asset::get(
-                              &content,
-                              cache.as_deref(),
-                              &cur_mat,
-                              version,
+                    let mut paths = if let Some(direct_tex) = mat.strip_prefix("INLINE_TEX:") {
+                        vec![direct_tex.to_string()]
+                    } else {
+                        Vec::new()
+                    };
+                    let mut to_visit = if paths.is_empty() { vec![mat.clone()] } else { Vec::new() };
+                    let mut visited = std::collections::HashSet::new();
+                    let mut mat_tint: Option<LinearRgba> = None;
+                    while let Some(cur_mat) = to_visit.pop() {
+                        if !visited.insert(cur_mat.clone()) {
+                            continue;
+                        }
+                        if let Some((texs, parents, tint)) = asset::get(
+                            &content,
+                            cache.as_deref(),
+                            &cur_mat,
+                            version,
 
-                              |m, _| {
-                                  let texs = extras::get_tex_paths(m);
-                                  let mut parents = Vec::new();
-                                  for imp in &m.imports {
-                                      if imp.class_name == "Material"
-                                          || imp.class_name == "MaterialInstanceConstant"
-                                      {
-                                          if let Some(outer) = m.get_import(imp.outer_index) {
-                                              parents.push(
-                                                  outer.object_name.get_owned_content(),
-                                              );
-                                          }
-                                      }
-                                  }
-                                  Ok((texs, parents))
-                              },
-                          ) {
-                              paths.extend(texs);
-                              to_visit.extend(parents);
-                          }
-                      }
-                         for tex_path in paths {
-                             if let Some((false, width, height, data)) = asset::get(
-                                 &content,
-                                 cache.as_deref(),
-                                 &tex_path,
-                                 version,
+                            |m, _| {
+                                let mut parents = Vec::new();
+                                for imp in &m.imports {
+                                    if imp.class_name == "Material"
+                                        || imp.class_name == "MaterialInstanceConstant"
+                                    {
+                                        if let Some(mut outer) = m.get_import(imp.outer_index) {
+                                            while outer.outer_index.is_import() {
+                                                let Some(next) = m.get_import(outer.outer_index) else {
+                                                    break;
+                                                };
+                                                outer = next;
+                                            }
+                                            parents.push(
+                                                outer.object_name.get_owned_content(),
+                                            );
+                                        }
+                                    }
+                                }
+                                let tint = extras::get_mat_tint(&m);
+                                let texs = extras::get_tex_paths(m);
+                                Ok((texs, parents, tint))
+                            },
+                        ) {
+                            if mat_tint.is_none() {
+                                mat_tint = tint;
+                            }
+                            paths.extend(texs);
+                            to_visit.extend(parents);
+                        }
+                    }
+                        for tex_path in paths {
+                            if let Some((false, width, height, data)) = asset::get(
+                                &content,
+                                cache.as_deref(),
+                                &tex_path,
+                                version,
 
-                                 |tex, bulk| Ok(extras::get_tex_info(tex, bulk)?),
-                             ) {
-                                 let image = Image {
-                                     data,
-                                     texture_descriptor: bevy::render::render_resource::TextureDescriptor {
-                                         label: None,
-                                         size: bevy::render::render_resource::Extent3d {
-                                             width,
-                                             height,
-                                             depth_or_array_layers: 1,
-                                         },
-                                         mip_level_count: 1,
-                                         sample_count: 1,
-                                         dimension: bevy::render::render_resource::TextureDimension::D2,
-                                         format: bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
-                                         usage:
-                                             bevy::render::render_resource::TextureUsages::TEXTURE_BINDING,
-                                         view_formats: &[
-                                             bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
-                                         ],
-                                     },
-                                     sampler: bevy::render::texture::ImageSampler::Descriptor(
-                                         bevy::render::texture::ImageSamplerDescriptor {
-                                             address_mode_u: bevy::render::texture::ImageAddressMode::Repeat,
-                                             address_mode_v: bevy::render::texture::ImageAddressMode::Repeat,
-                                             address_mode_w: bevy::render::texture::ImageAddressMode::Repeat,
-                                             ..default()
-                                         },
-                                     ),
-                                     ..default()
-                                 };
-                                 registry.mats.insert(
-                                     mat.clone(),
-                                     materials.add(unlit::Unlit {
-                                         texture: images.add(image),
-                                     }),
-                                 );
-                                 slot_tex_paths[slot_idx] = Some(mat.clone());
-                                 break;
-                             }
-                         }
-                     }
-                 }
+                                |tex, bulk| Ok(extras::get_tex_info(tex, bulk)?),
+                            ) {
+                                let image = Image {
+                                    data,
+                                    texture_descriptor: bevy::render::render_resource::TextureDescriptor {
+                                        label: None,
+                                        size: bevy::render::render_resource::Extent3d {
+                                            width,
+                                            height,
+                                            depth_or_array_layers: 1,
+                                        },
+                                        mip_level_count: 1,
+                                        sample_count: 1,
+                                        dimension: bevy::render::render_resource::TextureDimension::D2,
+                                        format: bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                                        usage:
+                                            bevy::render::render_resource::TextureUsages::TEXTURE_BINDING,
+                                        view_formats: &[
+                                            bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                                        ],
+                                    },
+                                    sampler: bevy::render::texture::ImageSampler::Descriptor(
+                                        bevy::render::texture::ImageSamplerDescriptor {
+                                            address_mode_u: bevy::render::texture::ImageAddressMode::Repeat,
+                                            address_mode_v: bevy::render::texture::ImageAddressMode::Repeat,
+                                            address_mode_w: bevy::render::texture::ImageAddressMode::Repeat,
+                                            ..default()
+                                        },
+                                    ),
+                                    ..default()
+                                };
+                                registry.mats.insert(
+                                    mat.clone(),
+                                    materials.add(unlit::Unlit {
+                                        texture: images.add(image),
+                                        tint: mat_tint.unwrap_or(LinearRgba::WHITE),
+                                    }),
+                                );
+                                slot_tex_paths[slot_idx] = Some(mat.clone());
+                                break;
+                            }
+                        }
+                        if slot_tex_paths[slot_idx].is_none() {
+                            if let Some(tint) = mat_tint {
+                                let white_px = Image {
+                                    data: vec![255, 255, 255, 255],
+                                    texture_descriptor: bevy::render::render_resource::TextureDescriptor {
+                                        label: None,
+                                        size: bevy::render::render_resource::Extent3d {
+                                            width: 1,
+                                            height: 1,
+                                            depth_or_array_layers: 1,
+                                        },
+                                        mip_level_count: 1,
+                                        sample_count: 1,
+                                        dimension: bevy::render::render_resource::TextureDimension::D2,
+                                        format: bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                                        usage:
+                                            bevy::render::render_resource::TextureUsages::TEXTURE_BINDING,
+                                        view_formats: &[
+                                            bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                                        ],
+                                    },
+                                    ..default()
+                                };
+                                registry.mats.insert(
+                                    mat.clone(),
+                                    materials.add(unlit::Unlit {
+                                        texture: images.add(white_px),
+                                        tint,
+                                    }),
+                                );
+                                slot_tex_paths[slot_idx] = Some(mat.clone());
+                            }
+                        }
+                    }
+                }
                  let mut built_sections = Vec::with_capacity(sections.len());
                  for (mat_idx, submesh) in sections {
                      let mat_handle = slot_tex_paths
