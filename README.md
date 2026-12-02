@@ -1,4 +1,4 @@
-# <img src="assets/pot.ico" width="50" /> `Stove with Older Engine Support` - FORKED FROM STOVE
+# <img src="assets/pot.ico" width="50" /> `Stove with Older Engine Support` - `FORKED FROM STOVE`
 
 <h1 align="center"><img width=900 src=assets/showcase.png></h1>
 
