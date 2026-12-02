@@ -45,7 +45,7 @@ fn parse_tex() -> Result<(), unreal_asset::error::Error> {
 }
 
 pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec<String> {
-    let mut paths: Vec<String> = mat
+    let all: Vec<String> = mat
         .imports
         .iter()
         .filter(|imp| imp.class_name == "Texture2D")
@@ -66,8 +66,32 @@ pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec
         .map(|imp| imp.object_name.get_owned_content())
         .collect();
 
-    // Prioritize diffuse/albedo textures over normal/roughness/mask maps
-    paths.sort_by_key(|p| {
+    let is_non_diffuse = |p: &str| {
+        let lower = p.to_ascii_lowercase();
+        let file = lower.rsplit('/').next().unwrap_or(&lower);
+        file.ends_with("_n")
+            || file.ends_with("_b")
+            || file.ends_with("_m")
+            || file.ends_with("_r")
+            || file.ends_with("_s")
+            || file.ends_with("_h")
+            || file.ends_with("_orm")
+            || file.ends_with("_nrm")
+            || file.contains("normal")
+            || file.contains("bump")
+            || file.contains("rough")
+            || file.contains("mask")
+            || file.contains("height")
+            || file.contains("spec")
+            || file.contains("ao")
+    };
+
+    let mut diffuse: Vec<String> = all.iter().filter(|p| !is_non_diffuse(p)).cloned().collect();
+    if diffuse.is_empty() {
+        diffuse = all;
+    }
+
+    diffuse.sort_by_key(|p| {
         let lower = p.to_ascii_lowercase();
         if lower.ends_with("_d")
             || lower.contains("_diff")
@@ -78,20 +102,11 @@ pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec
             || lower.contains("color")
         {
             0
-        } else if lower.ends_with("_n")
-            || lower.contains("normal")
-            || lower.ends_with("_m")
-            || lower.ends_with("_r")
-            || lower.ends_with("_s")
-            || lower.contains("mask")
-            || lower.contains("rough")
-        {
-            2
         } else {
             1
         }
     });
-    paths
+    diffuse
 }
 
 /// parses the extra data of the texture export to get data
