@@ -387,10 +387,10 @@ fn open_asset(
                              for (sub_mesh, sub_mat) in rest {
                                  parent.spawn((
                                      MaterialMeshBundle {
-                                         mesh: sub_mesh.clone_weak(),
+                                         mesh: sub_mesh.clone(),
                                          material: sub_mat
                                              .as_ref()
-                                             .map(|m| m.clone_weak())
+                                             .map(|m| m.clone())
                                              .unwrap_or(consts.grid.clone_weak()),
                                          ..default()
                                      },
