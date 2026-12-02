@@ -2,7 +2,7 @@
 
 **<h1 align="center">[get the latest alpha build!](https://github.com/bananaturtlesandwich/stove/releases)</h1>**
 
-<h1 align="center"><img width=900 src=assets/showcase.png></h1>
+<h1 align="center"><img width=900 src=></h1>
 
 # Features
 - Visualise maps as they would be in-game
@@ -47,7 +47,7 @@
 </details>
 
 # Credits
-
-- [atenfyr](https://github.com/atenfyr) for creating the extensive [UAssetAPI](https://github.com/atenfyr/UAssetAPI) which made this project possible ❤️
-- [localcc](https://github.com/localcc) for rewriting it as [unreal_asset](https://github.com/AstroTechies/unrealmodding/tree/main/unreal_asset), allowing me to program this in [rust <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Food/Crab.png" width="20" />](https://www.rust-lang.org/)
-- [LongerWarrior](https://github.com/LongerWarrior) for pointing out everything I was missing in the actor duplication code
+-[bananaturtlesandwich(https://github.com/bananaturtlesandwich) For the original Stove source code
+- [atenfyr](https://github.com/atenfyr) for creating the extensive [UAssetAPI](https://github.com/atenfyr/UAssetAPI) which made this possible
+- [localcc](https://github.com/localcc) for rewriting it as [unreal_asset](https://github.com/AstroTechies/unrealmodding/tree/main/unreal_asset), allowing to program this in [rust <img src="https://raw.githubusercontent.com/Tarikul-Islam-Anik/Animated-Fluent-Emojis/master/Emojis/Food/Crab.png" width="20" />](https://www.rust-lang.org/)
+- [LongerWarrior](https://github.com/LongerWarrior) for pointing out everything the original dev was missing in the actor duplication code
