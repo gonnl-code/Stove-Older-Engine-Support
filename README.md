@@ -4,12 +4,17 @@
 
 <h1 align="center"><img width=900 src=assets/showcase.png></h1>
 
-# features
-- visualise maps as they would be in-game
-- edit actor properties and transforms
-- duplicate and delete actors
-- transplant actors from other maps (including your own!)
+# Features
+- Visualise maps as they would be in-game
+- Edit actor properties and transforms
+- Duplicate and delete actors
 
+# Added features (in development)
+- More actor loading
+- Matinee editing
+- Lighting loading
+- Custom menu for easier actor adding
+  
 <details>
 <summary><h1>roadmap</h1></summary>
 
