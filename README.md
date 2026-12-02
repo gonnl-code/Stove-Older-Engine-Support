@@ -1,8 +1,8 @@
-# <img src="assets/pot.ico" width="50" /> `stove` - an editor for cooked unreal engine maps
+# <img src="assets/pot.ico" width="50" /> `Stove with Older Engine Support` - FORKED FROM STOVE
 
 **<h1 align="center">[get the latest alpha build!](https://github.com/bananaturtlesandwich/stove/releases)</h1>**
 
-<h1 align="center"><img width=900 src=https://github.com/user-attachments/assets/a480a151-c6c1-4d27-a78a-af0bdccdd754></h1>
+<h1 align="center"><img width=900 src=assets/showcase.png></h1>
 
 # features
 - visualise maps as they would be in-game
