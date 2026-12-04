@@ -44,6 +44,68 @@ fn parse_tex() -> Result<(), unreal_asset::error::Error> {
     Ok(())
 }
 
+pub fn get_mat_alpha_mode<C: io::Read + io::Seek>(
+    mat: &unreal_asset::Asset<C>,
+) -> Option<bevy::prelude::AlphaMode> {
+    use unreal_asset::{cast, properties::Property, properties::PropertyDataTrait};
+    let parse_blend = |prop: &Property| -> Option<bevy::prelude::AlphaMode> {
+        let s = match prop {
+            Property::ByteProperty(b) => match &b.value {
+                unreal_asset::properties::int_property::BytePropertyValue::Byte(v) => v.to_string(),
+                unreal_asset::properties::int_property::BytePropertyValue::FName(n) => n.get_owned_content(),
+            },
+            Property::EnumProperty(e) => e
+                .value
+                .as_ref()
+                .map(|n| n.get_owned_content())
+                .unwrap_or_default(),
+            _ => return None,
+        };
+        if s.contains("Masked") || s == "1" {
+            Some(bevy::prelude::AlphaMode::Mask(0.33))
+        } else if s.contains("Translucent") || s.contains("Additive") || s.contains("Modulate") || s == "2" || s == "3" || s == "4" {
+            Some(bevy::prelude::AlphaMode::Blend)
+        } else if s.contains("Opaque") || s == "0" {
+            Some(bevy::prelude::AlphaMode::Opaque)
+        } else {
+            None
+        }
+    };
+
+    for ex in &mat.asset_data.exports {
+        let Some(norm) = ex.get_normal_export() else { continue };
+        // Check MaterialInstanceConstant BasePropertyOverrides first
+        if let Some(overrides) = norm
+            .properties
+            .iter()
+            .find(|p| p.get_name() == "BasePropertyOverrides")
+            .and_then(|p| cast!(Property, StructProperty, p))
+        {
+            let overridden = overrides
+                .value
+                .iter()
+                .find(|p| p.get_name() == "bOverride_BlendMode")
+                .and_then(|p| cast!(Property, BoolProperty, p))
+                .map(|b| b.value)
+                .unwrap_or(false);
+            if overridden {
+                if let Some(bm) = overrides.value.iter().find(|p| p.get_name() == "BlendMode") {
+                    if let Some(mode) = parse_blend(bm) {
+                        return Some(mode);
+                    }
+                }
+            }
+        }
+        // Check Material BlendMode
+        if let Some(bm) = norm.properties.iter().find(|p| p.get_name() == "BlendMode") {
+            if let Some(mode) = parse_blend(bm) {
+                return Some(mode);
+            }
+        }
+    }
+    None
+}
+
 pub fn get_mat_tint<C: io::Read + io::Seek>(
     mat: &unreal_asset::Asset<C>,
 ) -> Option<bevy::prelude::LinearRgba> {
@@ -58,7 +120,6 @@ pub fn get_mat_tint<C: io::Read + io::Seek>(
         else {
             continue;
         };
-        let mut fallback = None;
         for entry in &arr.value {
             let Some(struc) = cast!(Property, StructProperty, entry) else { continue };
             let param_name = struc
@@ -82,6 +143,16 @@ pub fn get_mat_tint<C: io::Read + io::Seek>(
                 col.color.b.0.clamp(0.0, 1.0),
                 1.0,
             );
+            let is_non_color = param_name.contains("rough")
+                || (param_name.contains("metal") && !param_name.contains("color"))
+                || param_name.contains("spec")
+                || param_name.contains("norm")
+                || param_name.contains("bump")
+                || param_name.contains("uv")
+                || param_name.contains("tile")
+                || param_name.contains("scale")
+                || param_name.contains("offset")
+                || param_name.contains("emissive");
             if param_name.contains("base")
                 || param_name.contains("diff")
                 || param_name.contains("color")
@@ -90,15 +161,121 @@ pub fn get_mat_tint<C: io::Read + io::Seek>(
             {
                 return Some(rgba);
             }
-            if fallback.is_none() {
-                fallback = Some(rgba);
+            if !is_non_color && (rgba.red < 0.99 || rgba.green < 0.99 || rgba.blue < 0.99) {
+                return Some(rgba);
             }
         }
-        if fallback.is_some() {
-            return fallback;
+    }
+    // Also check Material expression exports (MaterialExpressionVectorParameter / Constant3Vector)
+    for ex in &mat.asset_data.exports {
+        let Some(norm) = ex.get_normal_export() else { continue };
+        let class_name = mat
+            .get_import(norm.base_export.class_index)
+            .map(|imp| imp.object_name.get_owned_content())
+            .unwrap_or_default();
+        if class_name == "MaterialExpressionVectorParameter" {
+            let param_name = norm
+                .properties
+                .iter()
+                .find(|p| p.get_name() == "ParameterName")
+                .and_then(|p| cast!(Property, NameProperty, p))
+                .map(|n| n.value.get_owned_content().to_ascii_lowercase())
+                .unwrap_or_default();
+            if param_name.contains("rough")
+                || param_name.contains("metal")
+                || param_name.contains("spec")
+                || param_name.contains("norm")
+                || param_name.contains("emissive")
+            {
+                continue;
+            }
+            if let Some(col) = norm
+                .properties
+                .iter()
+                .find(|p| p.get_name() == "DefaultValue")
+                .and_then(|p| cast!(Property, LinearColorProperty, p))
+            {
+                let rgba = bevy::prelude::LinearRgba::new(
+                    col.color.r.0.clamp(0.0, 1.0),
+                    col.color.g.0.clamp(0.0, 1.0),
+                    col.color.b.0.clamp(0.0, 1.0),
+                    1.0,
+                );
+                if rgba.red < 0.99 || rgba.green < 0.99 || rgba.blue < 0.99 {
+                    return Some(rgba);
+                }
+            }
+        } else if class_name == "MaterialExpressionConstant3Vector" {
+            if let Some(col) = norm
+                .properties
+                .iter()
+                .find(|p| p.get_name() == "Constant")
+                .and_then(|p| cast!(Property, LinearColorProperty, p))
+            {
+                let rgba = bevy::prelude::LinearRgba::new(
+                    col.color.r.0.clamp(0.0, 1.0),
+                    col.color.g.0.clamp(0.0, 1.0),
+                    col.color.b.0.clamp(0.0, 1.0),
+                    1.0,
+                );
+                if rgba.red < 0.99 || rgba.green < 0.99 || rgba.blue < 0.99 {
+                    return Some(rgba);
+                }
+            }
         }
     }
     None
+}
+
+pub fn get_mask_tex_paths<C: io::Read + io::Seek>(mat: &unreal_asset::Asset<C>) -> Vec<String> {
+    use unreal_asset::{cast, properties::Property, properties::PropertyDataTrait, types::PackageIndexTrait};
+    let resolve_pkg = |idx: unreal_asset::types::PackageIndex| -> Option<String> {
+        let mut pkg = mat.get_import(idx)?;
+        while pkg.outer_index.is_import() {
+            pkg = mat.get_import(pkg.outer_index)?;
+        }
+        let base = pkg.object_name.get_owned_content();
+        let num = pkg.object_name.get_number();
+        let name = if num > 0 { format!("{}_{}", base, num - 1) } else { base };
+        (!name.starts_with("/Engine/")).then_some(name)
+    };
+    let mut masks = Vec::new();
+    for ex in &mat.asset_data.exports {
+        let Some(norm) = ex.get_normal_export() else { continue };
+        let Some(arr) = norm
+            .properties
+            .iter()
+            .find(|p| p.get_name() == "TextureParameterValues")
+            .and_then(|p| cast!(Property, ArrayProperty, p))
+        else {
+            continue;
+        };
+        for entry in &arr.value {
+            let Some(struc) = cast!(Property, StructProperty, entry) else { continue };
+            let pname = struc
+                .value
+                .iter()
+                .find(|p| p.get_name() == "ParameterName")
+                .and_then(|p| cast!(Property, NameProperty, p))
+                .map(|n| n.value.get_owned_content().to_ascii_lowercase())
+                .unwrap_or_default();
+            if pname.contains("opac") || pname.contains("mask") || pname.contains("alpha") {
+                if let Some(obj) = struc
+                    .value
+                    .iter()
+                    .find(|p| p.get_name() == "ParameterValue")
+                    .and_then(|p| cast!(Property, ObjectProperty, p))
+                {
+                    if let Some(pkg_path) = resolve_pkg(obj.value) {
+                        if !masks.contains(&pkg_path) {
+                            masks.push(pkg_path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    masks
 }
 
 pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec<String> {
@@ -127,6 +304,13 @@ pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec
         };
         for entry in &arr.value {
             let Some(struc) = cast!(Property, StructProperty, entry) else { continue };
+            let pname = struc
+                .value
+                .iter()
+                .find(|p| p.get_name() == "ParameterName")
+                .and_then(|p| cast!(Property, NameProperty, p))
+                .map(|n| n.value.get_owned_content().to_ascii_lowercase())
+                .unwrap_or_default();
             if let Some(obj) = struc
                 .value
                 .iter()
@@ -134,6 +318,9 @@ pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec
                 .and_then(|p| cast!(Property, ObjectProperty, p))
             {
                 if let Some(pkg_path) = resolve_pkg(obj.value) {
+                    if pname.contains("diff") || pname.contains("base") || pname.contains("albedo") || pname == "color" {
+                        return vec![pkg_path];
+                    }
                     if !all.contains(&pkg_path) {
                         all.push(pkg_path);
                     }
@@ -178,8 +365,16 @@ pub fn get_tex_paths<C: io::Read + io::Seek>(mat: unreal_asset::Asset<C>) -> Vec
 
     diffuse.sort_by_key(|p| {
         let lower = p.to_ascii_lowercase();
-        if lower.ends_with("_d")
+        if lower.contains("pure_white")
+            || lower.contains("white")
+            || lower.contains("default")
+            || lower.contains("flat")
+            || lower.contains("blank")
+        {
+            2
+        } else if lower.ends_with("_d")
             || lower.contains("_diff")
+            || lower.contains("_dif")
             || lower.contains("albedo")
             || lower.contains("basecolor")
             || lower.ends_with("_bc")
@@ -326,10 +521,15 @@ pub fn get_tex_info<C: io::Read + io::Seek>(
         "PF_ETC1" => run!(decode_etc1),
         "PF_ETC2_RGB" => run!(decode_etc2_rgb),
         "PF_ETC2_RGBA" => run!(decode_etc2_rgba1),
-        "PF_B8G8R8A8" => Ok(bgra = bulk
+        "PF_B8G8R8A8" | "PF_A8R8G8B8" => Ok(bgra = bulk
             .data
-            .chunks(4)
+            .chunks_exact(4)
             .map(|chunk| u32::from_le_bytes(chunk.try_into().unwrap()))
+            .collect()),
+        "PF_R8G8B8A8" => Ok(bgra = bulk
+            .data
+            .chunks_exact(4)
+            .map(|c| u32::from_le_bytes([c[2], c[1], c[0], c[3]]))
             .collect()),
         "PF_G8" => Ok(bgra = bulk
             .data
@@ -340,7 +540,7 @@ pub fn get_tex_info<C: io::Read + io::Seek>(
     }
     .map_err(|e: &str| io::Error::new(io::ErrorKind::InvalidInput, format!("{format}: {e}")))?;
     Ok((
-        matches!(format.as_str(), "PF_G8" | "PF_BC5"),
+        matches!(format.as_str(), "PF_BC5"),
         x as u32,
         y as u32,
         bgra.into_iter().flat_map(u32::to_le_bytes).collect(),

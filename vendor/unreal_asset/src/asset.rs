@@ -419,6 +419,11 @@ pub struct Asset<C: Read + Seek> {
     asset_registry_data_offset: i32,
     /// Bulk data start offset
     pub bulk_data_start_offset: i64,
+    /// Trailing package bulk data preserved across saves
+    #[container_ignore]
+    pub trailing_bulk: Vec<u8>,
+    /// Original file offset where trailing_bulk started
+    pub trailing_bulk_start: u64,
     /// World tile info offset
     world_tile_info_offset: i32,
     /// Preload dependency count
@@ -486,6 +491,8 @@ impl<'a, C: Read + Seek> Asset<C> {
             chunk_ids: Vec::new(),
             package_source: 0,
             folder_name: String::from(""),
+            trailing_bulk: Vec::new(),
+            trailing_bulk_start: 0,
             header_offset: 0,
             name_count: 0,
             name_offset: 0,
@@ -984,13 +991,28 @@ impl<'a, C: Read + Seek> Asset<C> {
             for (i, entry) in export_map.into_iter().enumerate() {
                 let base_export = entry.to_base_export();
 
-                let next_starting = match i < (map_len - 1) {
-                    true => serial_offsets[i + 1],
-                    false => self.data_length()? - 4,
+                let declared_end = (base_export.serial_offset as u64)
+                    .saturating_add(base_export.serial_size.max(0) as u64);
+                let max_end = self.data_length()?.saturating_sub(4);
+                let next_starting = if declared_end > base_export.serial_offset as u64 && declared_end <= max_end {
+                    declared_end
+                } else if i < (map_len - 1) {
+                    serial_offsets[i + 1]
+                } else {
+                    max_end
                 };
 
                 let export = self.read_export(base_export, next_starting)?;
                 self.asset_data.exports.push(export);
+            }
+
+            let cur_pos = self.position();
+            let total_len = self.data_length()?;
+            if total_len > cur_pos {
+                self.trailing_bulk_start = cur_pos;
+                let mut bulk = vec![0u8; (total_len - cur_pos) as usize];
+                self.read_exact(&mut bulk)?;
+                self.trailing_bulk = bulk;
             }
         }
 
@@ -1397,12 +1419,25 @@ impl<'a, C: Read + Seek> Asset<C> {
                 bulk_serializer.write_all(&normal_export.extras)?;
             }
         }
-        bulk_serializer.write_all(&[0xc1, 0x83, 0x2a, 0x9e])?;
-
-        let bulk_data_start_offset = match self.asset_data.use_event_driven_loader {
-            true => final_cursor_pos as i64 + bulk_serializer.position() as i64,
-            false => bulk_serializer.position() as i64,
-        } - 4;
+        let bulk_data_start_offset = if !self.trailing_bulk.is_empty() {
+            let cur = bulk_serializer.position();
+            if !self.asset_data.use_event_driven_loader && self.trailing_bulk_start > cur {
+                let pad = (self.trailing_bulk_start - cur) as usize;
+                bulk_serializer.write_all(&vec![0u8; pad])?;
+            }
+            let start = match self.asset_data.use_event_driven_loader {
+                true => final_cursor_pos as i64 + bulk_serializer.position() as i64,
+                false => bulk_serializer.position() as i64,
+            };
+            bulk_serializer.write_all(&self.trailing_bulk)?;
+            start
+        } else {
+            bulk_serializer.write_all(&[0xc1, 0x83, 0x2a, 0x9e])?;
+            (match self.asset_data.use_event_driven_loader {
+                true => final_cursor_pos as i64 + bulk_serializer.position() as i64,
+                false => bulk_serializer.position() as i64,
+            }) - 4
+        };
 
         bulk_serializer.rewind()?;
 

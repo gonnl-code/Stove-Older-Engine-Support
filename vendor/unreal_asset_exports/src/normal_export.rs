@@ -94,6 +94,7 @@ impl<Index: PackageIndexTrait> ExportTrait<Index> for NormalExport<Index> {
             asset.write_fname(&none)?;
         }
 
+
         Ok(())
     }
 }

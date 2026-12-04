@@ -1,3 +1,4 @@
+use unreal_asset::exports::ExportNormalTrait;
 use unreal_asset::types::PackageIndexTrait;
 use unreal_asset::exports::ExportBaseTrait;
 
@@ -209,7 +210,7 @@ fn open_asset(
     let keys = batch.keys().flatten().cloned().collect::<Vec<_>>();
     let mut multi_meshes = std::collections::HashMap::<
         String,
-        Vec<(Handle<Mesh>, Option<Handle<unlit::Unlit>>)>,
+        Vec<(usize, Handle<Mesh>, Option<Handle<unlit::Unlit>>)>,
     >::new();
     std::thread::scope(|s| {
         let threads: Vec<_> = keys
@@ -282,18 +283,45 @@ fn open_asset(
                     let mut to_visit = if paths.is_empty() { vec![mat.clone()] } else { Vec::new() };
                     let mut visited = std::collections::HashSet::new();
                     let mut mat_tint: Option<LinearRgba> = None;
+                    let mut mat_alpha_mode: Option<AlphaMode> = None;
+                    let mut mask_paths: Vec<String> = Vec::new();
                     while let Some(cur_mat) = to_visit.pop() {
                         if !visited.insert(cur_mat.clone()) {
                             continue;
                         }
-                        if let Some((texs, parents, tint)) = asset::get(
+                        if let Some((texs, masks, parents, tint, amode)) = asset::get(
                             &content,
                             cache.as_deref(),
                             &cur_mat,
                             version,
 
                             |m, _| {
+                                use unreal_asset::{cast, properties::{Property, PropertyDataTrait}, types::PackageIndexTrait};
                                 let mut parents = Vec::new();
+                                for ex in &m.asset_data.exports {
+                                    let Some(norm) = ex.get_normal_export() else { continue };
+                                    if let Some(obj) = norm
+                                        .properties
+                                        .iter()
+                                        .find(|p| p.get_name() == "Parent")
+                                        .and_then(|p| cast!(Property, ObjectProperty, p))
+                                    {
+                                        if let Some(mut outer) = m.get_import(obj.value) {
+                                            while outer.outer_index.is_import() {
+                                                let Some(next) = m.get_import(outer.outer_index) else {
+                                                    break;
+                                                };
+                                                outer = next;
+                                            }
+                                            let base = outer.object_name.get_owned_content();
+                                            let num = outer.object_name.get_number();
+                                            let p = if num > 0 { format!("{}_{}", base, num - 1) } else { base };
+                                            if !parents.contains(&p) {
+                                                parents.push(p);
+                                            }
+                                        }
+                                    }
+                                }
                                 for imp in &m.imports {
                                     if imp.class_name == "Material"
                                         || imp.class_name == "MaterialInstanceConstant"
@@ -305,26 +333,36 @@ fn open_asset(
                                                 };
                                                 outer = next;
                                             }
-                                            parents.push(
-                                                outer.object_name.get_owned_content(),
-                                            );
+                                            let base = outer.object_name.get_owned_content();
+                                            let num = outer.object_name.get_number();
+                                            parents.push(if num > 0 {
+                                                format!("{}_{}", base, num - 1)
+                                            } else {
+                                                base
+                                            });
                                         }
                                     }
                                 }
                                 let tint = extras::get_mat_tint(&m);
+                                let amode = extras::get_mat_alpha_mode(&m);
+                                let masks = extras::get_mask_tex_paths(&m);
                                 let texs = extras::get_tex_paths(m);
-                                Ok((texs, parents, tint))
+                                Ok((texs, masks, parents, tint, amode))
                             },
                         ) {
                             if mat_tint.is_none() {
                                 mat_tint = tint;
                             }
+                            if mat_alpha_mode.is_none() {
+                                mat_alpha_mode = amode;
+                            }
                             paths.extend(texs);
+                            mask_paths.extend(masks);
                             to_visit.extend(parents);
                         }
                     }
                         for tex_path in paths {
-                            if let Some((false, width, height, data)) = asset::get(
+                            if let Some((false, width, height, mut data)) = asset::get(
                                 &content,
                                 cache.as_deref(),
                                 &tex_path,
@@ -332,6 +370,33 @@ fn open_asset(
 
                                 |tex, bulk| Ok(extras::get_tex_info(tex, bulk)?),
                             ) {
+                                for mpath in &mask_paths {
+                                    if let Some((_, mw, mh, mdata)) = asset::get(
+                                        &content,
+                                        cache.as_deref(),
+                                        mpath,
+                                        version,
+
+                                        |tex, bulk| Ok(extras::get_tex_info(tex, bulk)?),
+                                    ) {
+                                        if mw == width && mh == height && mdata.len() == data.len() {
+                                            for i in 0..(width * height) as usize {
+                                                data[i * 4 + 3] = mdata[i * 4 + 2];
+                                            }
+                                            if mat_alpha_mode.is_none() {
+                                                mat_alpha_mode = Some(AlphaMode::Mask(0.33));
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                if mat_alpha_mode.is_none() {
+                                    let total_px = (width * height) as usize;
+                                    let transparent_px = data.chunks_exact(4).filter(|px| px[3] < 200).count();
+                                    if total_px > 0 && transparent_px * 100 > total_px {
+                                        mat_alpha_mode = Some(AlphaMode::Mask(0.33));
+                                    }
+                                }
                                 let image = Image {
                                     data,
                                     texture_descriptor: bevy::render::render_resource::TextureDescriptor {
@@ -366,6 +431,8 @@ fn open_asset(
                                     materials.add(unlit::Unlit {
                                         texture: images.add(image),
                                         tint: mat_tint.unwrap_or(LinearRgba::WHITE),
+                                        alpha_cutoff: match mat_alpha_mode { Some(AlphaMode::Mask(c)) => c, Some(AlphaMode::Blend) => 0.1, _ => -1.0 },
+                                        alpha_mode: mat_alpha_mode.unwrap_or(AlphaMode::Opaque),
                                     }),
                                 );
                                 slot_tex_paths[slot_idx] = Some(mat.clone());
@@ -400,6 +467,8 @@ fn open_asset(
                                     materials.add(unlit::Unlit {
                                         texture: images.add(white_px),
                                         tint,
+                                        alpha_cutoff: match mat_alpha_mode { Some(AlphaMode::Mask(c)) => c, Some(AlphaMode::Blend) => 0.1, _ => -1.0 },
+                                        alpha_mode: mat_alpha_mode.unwrap_or(AlphaMode::Opaque),
                                     }),
                                 );
                                 slot_tex_paths[slot_idx] = Some(mat.clone());
@@ -414,9 +483,9 @@ fn open_asset(
                          .and_then(|opt| opt.as_ref())
                          .and_then(|mat_key| registry.mats.get(mat_key))
                          .cloned();
-                     built_sections.push((meshes.add(submesh), mat_handle));
+                     built_sections.push((mat_idx, meshes.add(submesh), mat_handle));
                  }
-                 if let Some((first_mesh, first_mat)) = built_sections.first() {
+                 if let Some((_, first_mesh, first_mat)) = built_sections.first() {
                      registry.meshes.insert(
                          path.clone(),
                          (
@@ -440,6 +509,71 @@ fn open_asset(
             }
         }
     });
+    if appdata.textures {
+        let mut ovs: Vec<String> = batch.values().flatten().flat_map(|a| a.override_mats.iter().flatten().cloned()).collect();
+        ovs.sort(); ovs.dedup();
+        for mat in ovs {
+            if registry.mats.contains_key(&mat) { continue; }
+            let (mut texs, mut visited, mut to_visit) = (Vec::new(), std::collections::HashSet::new(), vec![mat.clone()]);
+            let (mut tint, mut amode) = (None, None);
+            while let Some(cur) = to_visit.pop() {
+                if !visited.insert(cur.clone()) { continue; }
+                if let Some((tx, pr, tn, am)) = asset::get(&content, cache.as_deref(), &cur, version, |m, _| {
+                    use unreal_asset::{cast, properties::{Property, PropertyDataTrait}, types::PackageIndexTrait};
+                    let mut pr = Vec::new();
+                    for ex in &m.asset_data.exports {
+                        if let Some(norm) = ex.get_normal_export() {
+                            if let Some(obj) = norm.properties.iter().find(|p| p.get_name() == "Parent").and_then(|p| cast!(Property, ObjectProperty, p)) {
+                                if let Some(mut o) = m.get_import(obj.value) {
+                                    while o.outer_index.is_import() { let Some(n) = m.get_import(o.outer_index) else { break }; o = n; }
+                                    let (b, num) = (o.object_name.get_owned_content(), o.object_name.get_number());
+                                    pr.push(if num > 0 { format!("{b}_{}", num - 1) } else { b });
+                                }
+                            }
+                        }
+                    }
+                    let tn = extras::get_mat_tint(&m); let am = extras::get_mat_alpha_mode(&m);
+                    Ok((extras::get_tex_paths(m), pr, tn, am))
+                }) {
+                    if tint.is_none() { tint = tn; }
+                    if amode.is_none() { amode = am; }
+                    texs.extend(tx); to_visit.extend(pr);
+                }
+            }
+            {
+                for tx in texs {
+                    if let Some((false, w, h, data)) = asset::get(&content, cache.as_deref(), &tx, version, |t, b| Ok(extras::get_tex_info(t, b)?)) {
+                        if amode.is_none() && data.chunks_exact(4).filter(|p| p[3] < 200).count() * 100 > (w * h) as usize {
+                            amode = Some(AlphaMode::Mask(0.33));
+                        }
+                        let img = Image {
+                            data,
+                            texture_descriptor: bevy::render::render_resource::TextureDescriptor {
+                                label: None, size: bevy::render::render_resource::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                                mip_level_count: 1, sample_count: 1, dimension: bevy::render::render_resource::TextureDimension::D2,
+                                format: bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb,
+                                usage: bevy::render::render_resource::TextureUsages::TEXTURE_BINDING,
+                                view_formats: &[bevy::render::render_resource::TextureFormat::Bgra8UnormSrgb],
+                            },
+                            sampler: bevy::render::texture::ImageSampler::Descriptor(bevy::render::texture::ImageSamplerDescriptor {
+                                address_mode_u: bevy::render::texture::ImageAddressMode::Repeat,
+                                address_mode_v: bevy::render::texture::ImageAddressMode::Repeat,
+                                address_mode_w: bevy::render::texture::ImageAddressMode::Repeat,
+                                ..default()
+                            }),
+                            ..default()
+                        };
+                        registry.mats.insert(mat.clone(), materials.add(unlit::Unlit {
+                            texture: images.add(img), tint: tint.unwrap_or(LinearRgba::WHITE),
+                            alpha_cutoff: match amode { Some(AlphaMode::Mask(c)) => c, Some(AlphaMode::Blend) => 0.1, _ => -1.0 },
+                            alpha_mode: amode.unwrap_or(AlphaMode::Opaque),
+                        }));
+                        break;
+                    }
+                }
+            }
+        }
+    }
     for (path, actors) in batch {
         match path {
          Some(ref path) => {
@@ -448,14 +582,12 @@ fn open_asset(
              };
              for actor in actors {
                  let transform = actor.transform(&asset);
-                 if let Some(((first_mesh, first_mat), rest)) = sections.split_first() {
+                 if let Some(((first_idx, first_mesh, first_mat), rest)) = sections.split_first() {
+                     let ov = actor.override_mats.clone(); let pick = |idx: usize, def: &Option<Handle<unlit::Unlit>>| ov.get(idx).and_then(|o| o.as_ref()).and_then(|k| registry.mats.get(k)).or(def.as_ref()).map(|m| m.clone_weak()).unwrap_or(consts.grid.clone_weak());
                      let mut entity = commands.spawn((
                          MaterialMeshBundle {
                              mesh: first_mesh.clone_weak(),
-                             material: first_mat
-                                 .as_ref()
-                                 .map(|m| m.clone_weak())
-                                 .unwrap_or(consts.grid.clone_weak()),
+                             material: pick(*first_idx, first_mat),
                              transform,
                              ..default()
                          },
@@ -464,14 +596,11 @@ fn open_asset(
                      ));
                      if !rest.is_empty() {
                          entity.with_children(|parent| {
-                             for (sub_mesh, sub_mat) in rest {
+                             for (sub_idx, sub_mesh, sub_mat) in rest {
                                  parent.spawn((
                                      MaterialMeshBundle {
                                          mesh: sub_mesh.clone(),
-                                         material: sub_mat
-                                             .as_ref()
-                                             .map(|m| m.clone())
-                                             .unwrap_or(consts.grid.clone_weak()),
+                                         material: pick(*sub_idx, sub_mat),
                                          ..default()
                                      },
                                      bevy_mod_raycast::deferred::RaycastMesh::<()>::default(),

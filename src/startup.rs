@@ -110,7 +110,7 @@ pub fn consts(
         bounds: meshes.add(Cuboid::from_corners(Vec3::splat(-0.5), Vec3::splat(0.5))),
         unselected: wire.add(wire::Wire { selected: false }),
         selected: wire.add(wire::Wire { selected: true }),
-        grid: materials.add(unlit::Unlit {
+        grid: materials.add(unlit::Unlit { alpha_cutoff: -1.0, alpha_mode: AlphaMode::Opaque,
             tint: LinearRgba::WHITE,
             texture: images.add(Image {
                 data: include_bytes!("../assets/proto.rgba").into(),

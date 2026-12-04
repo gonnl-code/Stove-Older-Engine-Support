@@ -17,6 +17,9 @@ pub struct Unlit {
     pub texture: Handle<Image>,
     #[uniform(2)]
     pub tint: LinearRgba,
+    #[uniform(3)]
+    pub alpha_cutoff: f32,
+    pub alpha_mode: AlphaMode,
 }
 
 impl Default for Unlit {
@@ -24,6 +27,8 @@ impl Default for Unlit {
         Self {
             texture: Handle::default(),
             tint: LinearRgba::WHITE,
+            alpha_cutoff: -1.0,
+            alpha_mode: AlphaMode::Opaque,
         }
     }
 }

@@ -53,6 +53,7 @@ pub struct Actor {
     pub name: String,
     pub display: String,
     pub class: String,
+    pub override_mats: Vec<Option<String>>,
 }
 
 impl Actor {
@@ -86,21 +87,29 @@ impl Actor {
             .map(|import| import.object_name.get_owned_content())
             .unwrap_or_default();
 
-        // Find StaticMesh: check StaticMeshComponent first, then RootComponent, then child components in reverse
-        let find_sm = |idx: PackageIndex| -> Option<PackageIndex> {
-            asset
-                .get_export(idx)
-                .and_then(Export::get_normal_export)
-                .and_then(|comp| {
-                    comp.properties.iter().rev().find_map(|prop| {
-                        cast!(Property, ObjectProperty, prop)
-                            .filter(|_| prop.get_name() == "StaticMesh")
-                    })
-                })
-                .map(|obj| obj.value)
+        let resolve_pkg = |val: PackageIndex| -> Option<String> {
+            let mut imp = asset.get_import(val)?;
+            while imp.outer_index.is_import() {
+                imp = asset.get_import(imp.outer_index)?;
+            }
+            let base = imp.object_name.get_owned_content();
+            let num = imp.object_name.get_number();
+            Some(if num > 0 { format!("{}_{}", base, num - 1) } else { base })
         };
 
-        let sm_ref = norm
+        let find_sm = |idx: PackageIndex| -> Option<(PackageIndex, Vec<Option<String>>)> {
+            let comp = asset.get_export(idx).and_then(Export::get_normal_export)?;
+            let sm = comp.properties.iter().rev().find_map(|prop| {
+                cast!(Property, ObjectProperty, prop).filter(|_| prop.get_name() == "StaticMesh")
+            })?.value;
+            let overrides = comp.properties.iter().rev()
+                .find_map(|prop| cast!(Property, ArrayProperty, prop).filter(|_| prop.get_name() == "OverrideMaterials"))
+                .map(|arr| arr.value.iter().map(|e| cast!(Property, ObjectProperty, e).and_then(|o| resolve_pkg(o.value))).collect())
+                .unwrap_or_default();
+            Some((sm, overrides))
+        };
+
+        let sm_info = norm
             .properties
             .iter()
             .rev()
@@ -132,15 +141,10 @@ impl Actor {
                     })
             });
 
-        let path = sm_ref.and_then(|val| {
-            let mut imp = asset.get_import(val)?;
-            while imp.outer_index.is_import() {
-                imp = asset.get_import(imp.outer_index)?;
-            }
-            let base = imp.object_name.get_owned_content();
-            let num = imp.object_name.get_number();
-            Some(if num > 0 { format!("{}_{}", base, num - 1) } else { base })
-        });
+        let (path, override_mats) = match sm_info {
+            Some((val, ov)) => (resolve_pkg(val), ov),
+            None => (None, Vec::new()),
+        };
 
         // Resolve transform export; default to the actor export itself if omitted (e.g. at origin)
         let mut transform = export;
@@ -170,6 +174,7 @@ impl Actor {
                 name,
                 display,
                 class,
+                override_mats,
             },
         ))
     }
