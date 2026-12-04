@@ -12,6 +12,7 @@ mod asset;
 mod dialog;
 mod extras;
 mod input;
+mod mat_override;
 mod persistence;
 mod picking;
 mod startup;
@@ -72,6 +73,7 @@ struct Content {
     game: String,
     folder: std::path::PathBuf,
     maps: Vec<(String, GamePath)>,
+    materials: Vec<String>,
     paks: Vec<(std::path::PathBuf, repak::PakReader)>,
 }
 
@@ -120,6 +122,9 @@ struct Hidden(bool);
 
 #[derive(Default, Resource)]
 struct FromContent(bool);
+
+#[derive(Default, Resource)]
+struct MatOverrideUi { from_content: bool, picker: Option<(Entity, usize, String)>, highlight: Option<(Entity, usize)>, clear: Option<(Entity, usize)> }
 
 #[derive(Default, Resource)]
 struct Client(Option<discord_rich_presence::DiscordIpcClient>);
@@ -216,6 +221,7 @@ fn main() -> AppExit {
         .init_resource::<Buffer>()
         .init_resource::<Hidden>()
         .init_resource::<FromContent>()
+        .init_resource::<MatOverrideUi>()
         .init_resource::<Client>()
         .init_resource::<Content>()
         .insert_resource(bevy::pbr::wireframe::WireframeConfig {
@@ -246,7 +252,7 @@ fn main() -> AppExit {
                     }
                 },
                 ui::sidebar,
-                ui::notifs,
+                ui::notifs, mat_override::draw_and_apply,
                 input::shortcuts,
                 action::approach,
             ),

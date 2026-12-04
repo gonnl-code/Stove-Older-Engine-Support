@@ -580,7 +580,9 @@ fn open_asset(
              let Some(sections) = multi_meshes.get(path) else {
                  continue;
              };
-             for actor in actors {
+             let total_slots = sections.iter().map(|(i, _, _)| *i + 1).max().unwrap_or(sections.len());
+             for mut actor in actors {
+                 actor.slot_count = total_slots;
                  let transform = actor.transform(&asset);
                  if let Some(((first_idx, first_mesh, first_mat), rest)) = sections.split_first() {
                      let ov = actor.override_mats.clone(); let pick = |idx: usize, def: &Option<Handle<unlit::Unlit>>| ov.get(idx).and_then(|o| o.as_ref()).and_then(|k| registry.mats.get(k)).or(def.as_ref()).map(|m| m.clone_weak()).unwrap_or(consts.grid.clone_weak());
@@ -592,6 +594,7 @@ fn open_asset(
                              ..default()
                          },
                          bevy_mod_raycast::deferred::RaycastMesh::<()>::default(),
+                         actor::MeshSlot(*first_idx),
                          actor,
                      ));
                      if !rest.is_empty() {
@@ -603,6 +606,7 @@ fn open_asset(
                                          material: pick(*sub_idx, sub_mat),
                                          ..default()
                                      },
+                                     actor::MeshSlot(*sub_idx),
                                      bevy_mod_raycast::deferred::RaycastMesh::<()>::default(),
                                  ));
                              }

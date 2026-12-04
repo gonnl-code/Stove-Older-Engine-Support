@@ -47,18 +47,188 @@ pub struct Selected;
 pub struct Matched;
 
 #[derive(bevy::prelude::Component)]
+pub struct MeshSlot(pub usize);
+
+#[derive(bevy::prelude::Component)]
 pub struct Actor {
     pub export: usize,
     transform: usize,
     pub name: String,
     pub display: String,
     pub class: String,
+    pub sm_component: Option<usize>,
+    pub slot_count: usize,
     pub override_mats: Vec<Option<String>>,
 }
 
 impl Actor {
     fn index(&self) -> PackageIndex {
         PackageIndex::new(self.export as i32 + 1)
+    }
+
+    pub fn set_override_material(
+        &mut self,
+        asset: &mut Asset,
+        imports: &mut Vec<String>,
+        slot: usize,
+        mat_path: Option<&str>,
+    ) {
+        let Some(comp_idx) = self.sm_component else { return };
+        if let Ok(mut f) = std::fs::File::create("stove_imp.log") {
+            use std::io::Write;
+            let _ = writeln!(f, "NEW_MAT={mat_path:?}");
+            for (idx, imp) in asset.imports.iter().enumerate() {
+                let cn = imp.class_name.get_owned_content();
+                if cn == "MaterialInstanceConstant" || cn == "Material" {
+                    let outer = asset.get_import(imp.outer_index).map(|o| format!("cp={} cn={} on={}", o.class_package.get_owned_content(), o.class_name.get_owned_content(), o.object_name.get_owned_content()));
+                    let _ = writeln!(f, "IMP -{}: cp={} cn={} on={} outer={:?}", idx + 1, imp.class_package.get_owned_content(), cn, imp.object_name.get_owned_content(), outer);
+                }
+            }
+        }
+        if self.override_mats.len() <= slot {
+            self.override_mats.resize(slot + 1, None);
+        }
+        self.override_mats[slot] = mat_path.map(|s| s.to_string());
+
+        let target_pkg = match mat_path {
+            Some(path) => {
+                let obj_name = path.rsplit('/').next().unwrap_or(path);
+                let existing = asset
+                    .imports
+                    .iter()
+                    .enumerate()
+                    .find(|(_, imp)| {
+                        (imp.class_name == "MaterialInstanceConstant" || imp.class_name == "Material")
+                            && imp.object_name.get_owned_content().eq_ignore_ascii_case(obj_name)
+                            && imp.outer_index.is_import()
+                            && asset
+                                .get_import(imp.outer_index)
+                                .map(|o| o.object_name.get_owned_content().eq_ignore_ascii_case(path))
+                                .unwrap_or(false)
+                    })
+                    .map(|(i, _)| PackageIndex::new(-(i as i32) - 1));
+
+                if let Some(idx) = existing {
+                    idx
+                } else {
+                    let pkg_cls_pkg = asset.add_fname("/Script/CoreUObject");
+                    let pkg_cls = asset.add_fname("Package");
+                    let pkg_name = asset.add_fname(path);
+                    let pkg_imp_idx = asset.add_import(unreal_asset::Import::new(
+                        pkg_cls_pkg,
+                        pkg_cls,
+                        PackageIndex::new(0),
+                        pkg_name,
+                        false,
+                    )).index;
+                    imports.push(path.to_string());
+
+                    let mat_cls_pkg = asset.add_fname("/Script/Engine");
+                    let mat_cls_str = if obj_name.to_ascii_lowercase().contains("inst") {
+                        "MaterialInstanceConstant"
+                    } else {
+                        "Material"
+                    };
+                    let mat_cls = asset.add_fname(mat_cls_str);
+                    let mat_name = asset.add_fname(obj_name);
+                    let mat_imp_idx = asset.add_import(unreal_asset::Import::new(
+                        mat_cls_pkg,
+                        mat_cls,
+                        PackageIndex::new(pkg_imp_idx),
+                        mat_name,
+                        false,
+                    )).index;
+                    imports.push(obj_name.to_string());
+                    PackageIndex::new(mat_imp_idx)
+                }
+            }
+            None => PackageIndex::new(0),
+        };
+
+        let ov_fname = asset.add_fname("OverrideMaterials");
+        let arr_type = asset.add_fname("ObjectProperty");
+        let template_arr = asset
+            .asset_data
+            .exports
+            .iter()
+            .filter_map(|ex| ex.get_normal_export())
+            .flat_map(|ex| ex.properties.iter())
+            .find(|p| p.get_name() == "OverrideMaterials")
+            .and_then(|p| cast!(Property, ArrayProperty, p))
+            .cloned();
+        let Some(norm) = asset.asset_data.exports[comp_idx].get_normal_export_mut() else {
+            return;
+        };
+        if let Some(arr) = norm
+            .properties
+            .iter_mut()
+            .find(|p| p.get_name() == "OverrideMaterials")
+            .and_then(|p| cast!(Property, ArrayProperty, p))
+        {
+            while arr.value.len() <= slot {
+                arr.value.push(
+                    unreal_asset::properties::object_property::ObjectProperty {
+                        name: ov_fname.clone(),
+                        ancestry: Default::default(),
+                        property_guid: None,
+                        duplication_index: 0,
+                        value: PackageIndex::new(0),
+                    }
+                    .into(),
+                );
+            }
+            if let Some(obj) = cast!(Property, ObjectProperty, &mut arr.value[slot]) {
+                obj.value = target_pkg;
+            }
+        } else if mat_path.is_some() {
+            if let Some(mut arr) = template_arr {
+                let template_elem = arr.value.first().cloned();
+                arr.value.clear();
+                for i in 0..=slot {
+                    let mut elem = template_elem.clone().unwrap_or_else(|| {
+                        unreal_asset::properties::object_property::ObjectProperty {
+                            name: ov_fname.clone(),
+                            ancestry: Default::default(),
+                            property_guid: None,
+                            duplication_index: 0,
+                            value: PackageIndex::new(0),
+                        }
+                        .into()
+                    });
+                    if let Some(obj) = cast!(Property, ObjectProperty, &mut elem) {
+                        obj.value = if i == slot { target_pkg } else { PackageIndex::new(0) };
+                    }
+                    arr.value.push(elem);
+                }
+                norm.properties.push(arr.into());
+                return;
+            }
+            let mut entries = Vec::with_capacity(slot + 1);
+            for i in 0..=slot {
+                entries.push(
+                    unreal_asset::properties::object_property::ObjectProperty {
+                        name: ov_fname.clone(),
+                        ancestry: Default::default(),
+                        property_guid: None,
+                        duplication_index: 0,
+                        value: if i == slot { target_pkg } else { PackageIndex::new(0) },
+                    }
+                    .into(),
+                );
+            }
+            norm.properties.push(
+                unreal_asset::properties::array_property::ArrayProperty {
+                    name: ov_fname,
+                    ancestry: Default::default(),
+                    property_guid: None,
+                    duplication_index: 0,
+                    array_type: Some(arr_type),
+                    value: entries,
+                    dummy_property: None,
+                }
+                .into(),
+            );
+        }
     }
 
     pub fn new(asset: &Asset, package: PackageIndex) -> Result<(Option<String>, Self), Error> {
@@ -97,7 +267,8 @@ impl Actor {
             Some(if num > 0 { format!("{}_{}", base, num - 1) } else { base })
         };
 
-        let find_sm = |idx: PackageIndex| -> Option<(PackageIndex, Vec<Option<String>>)> {
+        let find_sm = |idx: PackageIndex| -> Option<(usize, PackageIndex, Vec<Option<String>>)> {
+            let comp_idx = idx.is_export().then(|| idx.index as usize - 1)?;
             let comp = asset.get_export(idx).and_then(Export::get_normal_export)?;
             let sm = comp.properties.iter().rev().find_map(|prop| {
                 cast!(Property, ObjectProperty, prop).filter(|_| prop.get_name() == "StaticMesh")
@@ -106,7 +277,7 @@ impl Actor {
                 .find_map(|prop| cast!(Property, ArrayProperty, prop).filter(|_| prop.get_name() == "OverrideMaterials"))
                 .map(|arr| arr.value.iter().map(|e| cast!(Property, ObjectProperty, e).and_then(|o| resolve_pkg(o.value))).collect())
                 .unwrap_or_default();
-            Some((sm, overrides))
+            Some((comp_idx, sm, overrides))
         };
 
         let sm_info = norm
@@ -141,9 +312,9 @@ impl Actor {
                     })
             });
 
-        let (path, override_mats) = match sm_info {
-            Some((val, ov)) => (resolve_pkg(val), ov),
-            None => (None, Vec::new()),
+        let (sm_component, path, override_mats) = match sm_info {
+            Some((c_idx, val, ov)) => (Some(c_idx), resolve_pkg(val), ov),
+            None => (None, None, Vec::new()),
         };
 
         // Resolve transform export; default to the actor export itself if omitted (e.g. at origin)
@@ -174,6 +345,8 @@ impl Actor {
                 name,
                 display,
                 class,
+                sm_component,
+                slot_count: 0,
                 override_mats,
             },
         ))

@@ -8,11 +8,15 @@ use unreal_asset::types::fname::ToSerializedName;
 impl Actor {
     pub fn show(
         &self,
+        entity: bevy::prelude::Entity,
         asset: &mut Asset,
         ui: &mut egui::Ui,
         transform: &mut bevy::prelude::Transform,
         exports: &[String],
-        imports: &[String],
+        imports: &mut Vec<String>,
+        mat_picker: &mut Option<(bevy::prelude::Entity, usize, String)>,
+        highlight_slot: &mut Option<(bevy::prelude::Entity, usize)>,
+        clear_slot: &mut Option<(bevy::prelude::Entity, usize)>,
     ) {
         ui.heading(&self.display);
         fn export(
@@ -35,6 +39,25 @@ impl Actor {
             exports,
             imports,
         );
+        if self.sm_component.is_some() && self.slot_count > 0 {
+            ui.push_id("sm_override_slots", |ui| {
+                ui.collapsing(egui::RichText::new("StaticMeshComponent").strong(), |ui| {
+                    for slot in 0..self.slot_count {
+                        let cur = self.override_mats.get(slot).and_then(|o| o.as_ref());
+                        let lbl = cur.map(|p| p.rsplit("/").next().unwrap_or(p)).unwrap_or("No mat override");
+                        let is_hl = *highlight_slot == Some((entity, slot));
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(format!("Slot {slot}:")).strong());
+                            if ui.button(lbl).clicked() { *mat_picker = Some((entity, slot, String::new())); }
+                            if cur.is_some() && ui.button("x").clicked() { *clear_slot = Some((entity, slot)); }
+                            if ui.selectable_label(is_hl, "Highlight").clicked() {
+                                *highlight_slot = if is_hl { None } else { Some((entity, slot)) };
+                            }
+                        });
+                    }
+                });
+            });
+        }
         for i in asset.asset_data.exports[self.export]
             .get_base_export()
             .create_before_serialization_dependencies

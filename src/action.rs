@@ -270,6 +270,7 @@ pub fn load_paks(
     // use std::io::Write;
     // let mut log = std::fs::File::create("paks.log").unwrap();
     content.maps.clear();
+    content.materials.clear();
     content.paks = walkdir::WalkDir::new(path)
         .into_iter()
         .filter_map(Result::ok)
@@ -298,19 +299,35 @@ pub fn load_paks(
             //     pak.mount_point(),
             //     pak.files()
             // );
-            for map in pak
-                .files()
-                .into_iter()
-                .filter(|file| file.ends_with(".umap"))
-            {
-                content.maps.push((
-                    map.split('/').rev().next().unwrap_or_default().into(),
-                    GamePath::Packed(map),
-                ))
+            for file in pak.files() {
+                if file.ends_with(".umap") {
+                    content.maps.push((
+                        file.split('/').rev().next().unwrap_or_default().into(),
+                        GamePath::Packed(file),
+                    ));
+                } else if file.ends_with(".uasset") {
+                    let norm = file.replace('\\', "/");
+                    let low = norm.to_ascii_lowercase();
+                    if low.contains("/material") || low.ends_with("_mat.uasset") || low.ends_with("_inst.uasset") || low.ends_with("_m.uasset") {
+                        let clean = norm.trim_start_matches("/");
+                        let low_clean = clean.to_ascii_lowercase();
+                        let game_path = if low_clean.starts_with("engine/content/") {
+                            format!("/Engine/{}", clean[15..].trim_end_matches(".uasset"))
+                        } else if let Some(idx) = low_clean.find("/content/") {
+                            format!("/Game/{}", clean[idx + 9..].trim_end_matches(".uasset"))
+                        } else {
+                            format!("/Game/{}", clean.trim_end_matches(".uasset"))
+                        };
+                        if !content.materials.contains(&game_path) {
+                            content.materials.push(game_path);
+                        }
+                    }
+                }
             }
             Some((path.into(), pak))
         })
         .collect();
+    content.materials.sort();
     // obtain game name
     for (_, pak) in content.paks.iter() {
         let mut split = pak.mount_point().split('/').peekable();

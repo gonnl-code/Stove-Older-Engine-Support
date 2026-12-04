@@ -9,7 +9,7 @@ pub fn sidebar(
     mut map: NonSendMut<Map>,
     mut transplant: NonSendMut<Transplant>,
     mut wire: ResMut<bevy::pbr::wireframe::WireframeConfig>,
-    mut from_content: ResMut<FromContent>,
+    mut mat_ui: ResMut<MatOverrideUi>,
     hidden: Res<Hidden>,
     consts: Res<Constants>,
     mut fps: ResMut<bevy_framepace::FramepaceSettings>,
@@ -35,7 +35,7 @@ pub fn sidebar(
                     .add(egui::Button::new("open from content").shortcut_text("ctrl + shift + o"))
                     .clicked()
                 {
-                    from_content.0 = true;
+                    mat_ui.from_content = true;
                 }
                 if ui
                     .add(egui::Button::new("transplant from").shortcut_text("ctrl + t"))
@@ -280,18 +280,19 @@ pub fn sidebar(
                 })
             );
         ui.add_space(10.0);
-        if let (Ok((_, actor, mut transform)), Some((map, _, exports, imports))) = (selected.get_single_mut(), &mut map.0) {
+        if let (Ok((sel_ent, actor, mut transform)), Some((map, _, exports, imports))) = (selected.get_single_mut(), &mut map.0) {
             egui::ScrollArea::both()
                 .id_source("properties")
                 .auto_shrink([false; 2])
                 .show(ui, |ui| {
-                    actor.show(map, ui, &mut transform, &exports, &imports);
+                    let m = &mut *mat_ui;
+                    actor.show(sel_ent, map, ui, &mut transform, exports, imports, &mut m.picker, &mut m.highlight, &mut m.clear);
                 });
         }
     });
     let mut open = true;
     let mut clicked = false;
-    if from_content.0 {
+    if mat_ui.from_content {
         egui::Window::new("open from content")
             .anchor(egui::Align2::CENTER_CENTER, (0.0, 0.0))
             .resizable(false)
@@ -317,7 +318,7 @@ pub fn sidebar(
             });
     }
     if !open || clicked {
-        from_content.0 = false
+        mat_ui.from_content = false
     }
     let mut transplanted = None;
     if let (Some((donor, others, selected)), Some((map, _, export_names, import_names))) =
